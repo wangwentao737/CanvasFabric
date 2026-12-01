@@ -1,0 +1,167 @@
+#pragma once
+
+#include "board_document.h"
+#include "pen_input.h"
+
+#include <QSet>
+#include <QWidget>
+
+#include <functional>
+
+class QContextMenuEvent;
+class QKeyEvent;
+class QMouseEvent;
+class QPaintEvent;
+class QResizeEvent;
+class QTouchEvent;
+class QWheelEvent;
+
+namespace canvasfabric {
+
+enum class InputMode { Hand, Pen };
+enum class Tool { Pen, Line, Rectangle, Ellipse, WholeEraser, PointEraser, RectangleSelection, Lasso, Cursor };
+
+struct SideBindings {
+    quint32 erase = Eraser;
+    quint32 select = Barrel;
+};
+
+QString toolName(Tool tool);
+SideBindings loadSideBindings(const QString &deviceKey);
+void saveSideBindings(const QString &deviceKey, const SideBindings &bindings);
+
+class BoardCanvas final : public QWidget {
+public:
+    explicit BoardCanvas(PenInput &input, QWidget *parent = nullptr, bool desktop = false);
+    ~BoardCanvas() override;
+
+    std::function<void()> changed;
+    std::function<std::optional<QPoint>(const PenSample &)> sharedPenPosition;
+    const BoardDocument &document() const;
+    const BoardPage &page() const;
+    int pageIndex() const;
+    bool modified() const;
+    bool canUndo() const;
+    bool canRedo() const;
+    bool hasSelection() const;
+    qreal zoomPercent() const;
+    QString pressureStatus() const;
+    Tool visibleTool() const;
+
+    void setDocument(BoardDocument document);
+    void markSaved();
+    void setMode(InputMode mode);
+    void setTool(Tool tool);
+    void setBrushWidth(qreal uiWidth);
+    void setPressureCurve(qreal exponent);
+    void setEraserRadius(qreal radius);
+    void setSwatch(const QColor &color);
+    void setBackground(const QColor &color);
+    void setPageIndex(int index);
+    void appendPage();
+    void deletePage();
+    void clearPage();
+    void undo();
+    void redo();
+    void resetView();
+    void saveSelection();
+    void pasteSelection(std::optional<QPointF> target = {});
+    void deleteSelection();
+    void setSelectionColor(const QColor &color);
+    void resetPenState();
+    void clearPenCursor();
+    void connectNativeInput(bool enabled);
+    void resizeDesktopPage(QSize size);
+    void setDesktopCapture(bool enabled);
+
+protected:
+    bool event(QEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
+
+private:
+    enum class Source { None, Mouse, Touch, Pen };
+    enum class Action { None, Draw, Erase, Select, Move, Scale };
+
+    struct Gesture {
+        Source source = Source::None;
+        Action action = Action::None;
+        Tool tool = Tool::Pen;
+        QPointF start;
+        QPointF last;
+        QPointF move;
+        QPointF anchor;
+        qreal scale = 1;
+        BoardObject drawing;
+        QList<QPointF> lasso;
+        std::optional<BoardDocument> erased;
+        bool eraseChanged = false;
+    };
+
+    struct PenState {
+        quint32 held = 0;
+        std::optional<Tool> temporary;
+    };
+
+    struct TouchState {
+        bool hadTwoFingers = false;
+        bool draggingView = false;
+        QPointF center;
+        qreal distance = 0;
+    };
+
+    void onPen(const PenSample &sample);
+    void touch(QTouchEvent &event);
+    void start(Source source, QPointF local, std::optional<qreal> pressure, Tool tool);
+    void move(QPointF local, std::optional<qreal> pressure);
+    void finish(QPointF local);
+    void cancel();
+    void clearSelection();
+    void select(const Gesture &gesture);
+    void commit(BoardDocument document);
+    void afterRevision(const QUuid &visiblePage, int fallback);
+    void erase(QPointF from, QPointF to);
+    void announce();
+    void zoomAt(QPointF local, qreal factor);
+    QTransform transform() const;
+    QPointF modelPosition(QPointF local) const;
+    QPainterPath marquee(const Gesture &gesture) const;
+    QRectF visibleSelection() const;
+    QList<BoardObject> selectedObjects() const;
+    void placeSelectionBar();
+
+    PenInput &input_;
+    BoardHistory history_;
+    int pageIndex_ = 0;
+    InputMode mode_ = InputMode::Hand;
+    Tool tool_ = Tool::Pen;
+    Tool sideSelectionShape_ = Tool::Lasso;
+    Brush brush_;
+    QColor color_ = QColor(35, 48, 62);
+    qreal eraserRadius_ = 14;
+    qreal zoom_ = 1;
+    QPointF pan_;
+    std::optional<QPointF> penCursor_;
+    Gesture gesture_;
+    TouchState touch_;
+    quint32 penPointer_ = 0;
+    bool suppressPenUntilUp_ = false;
+    bool desktop_ = false;
+    bool desktopCapture_ = false;
+    bool fitted_ = true;
+    std::optional<bool> pressureEffective_;
+    quintptr activeDevice_ = 0;
+    QHash<quintptr, PenState> penStates_;
+    QHash<QString, SideBindings> bindings_;
+    QSet<QUuid> selection_;
+    QPainterPath selectionPath_;
+    QWidget *selectionBar_ = nullptr;
+};
+
+} // namespace canvasfabric

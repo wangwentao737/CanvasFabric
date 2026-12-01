@@ -1,0 +1,25 @@
+#pragma once
+
+#include "board_document.h"
+
+#include <QImage>
+
+#include <functional>
+
+class QWidget;
+
+namespace canvasfabric {
+
+struct ExportTile {
+    BoardPage page;
+    QImage screen;
+    QColor inkBackground = Qt::white;
+    bool desktop = false;
+};
+
+void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
+                     std::function<QImage()> captureBackground = {});
+bool saveSinglePdf(const QString &fileName, const QList<ExportTile> &tiles, QString &error);
+bool savePng(const QString &fileName, const ExportTile &tile, QString &error);
+
+} // namespace canvasfabric

@@ -1,0 +1,5 @@
+/.deps/
+/build/
+/dist/
+/CMakeUserPresets.json
+/CanvasFabric 白板开发文档.docx
