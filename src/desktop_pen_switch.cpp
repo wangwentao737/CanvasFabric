@@ -156,6 +156,15 @@ bool contains(HWND window, POINT point)
     return window && GetWindowRect(window, &bounds) && PtInRect(&bounds, point);
 }
 
+bool hitsToolbar(HWND toolbar, POINT point)
+{
+    if (!contains(toolbar, point))
+        return false;
+    // The native hit test excludes the layered toolbar's transparent gaps.
+    const auto target = WindowFromPoint(point);
+    return target && (target == toolbar || IsChild(toolbar, target));
+}
+
 QRect pixelRect(const RECT &bounds)
 {
     return {int(bounds.left), int(bounds.top), int(bounds.right - bounds.left), int(bounds.bottom - bounds.top)};
@@ -390,7 +399,7 @@ std::optional<QPoint> DesktopPenSwitch::penPosition(const PenSample &sample)
     if (!state_->sharedPosition) {
         const auto mouse = state_->mousePosition.value_or(physicalPosition);
         const POINT point{mouse.x(), mouse.y()};
-        state_->sharedPosition = PtInRect(&bounds, point) && !contains(state_->toolbar, point)
+        state_->sharedPosition = PtInRect(&bounds, point) && !hitsToolbar(state_->toolbar, point)
             ? mouse : physicalPosition;
     }
 
@@ -431,7 +440,7 @@ void DesktopPenSwitch::syncCursor()
     // Update only the cursor location. Windows still delivers every real mouse event to its target.
     const auto position = *state_->sharedPosition;
     const POINT target{position.x(), position.y()};
-    if (!contains(state_->overlay, target) || contains(state_->toolbar, target))
+    if (!contains(state_->overlay, target) || hitsToolbar(state_->toolbar, target))
         return;
     POINT current{};
     if (!GetPhysicalCursorPos(&current))
@@ -496,7 +505,7 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
         }
         return;
     }
-    if (contains(state_->toolbar, event.pt))
+    if (hitsToolbar(state_->toolbar, event.pt))
         return;
     state_->lastMouseTime = GetTickCount();
     if (state_->tipDown || penActive)
