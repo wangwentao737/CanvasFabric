@@ -3,6 +3,7 @@
 #include "board_document.h"
 #include "pen_input.h"
 
+#include <QHash>
 #include <QImage>
 #include <QSet>
 #include <QWidget>
@@ -107,6 +108,7 @@ private:
         QList<QPointF> eraseTrace;
         QImage eraseLayer;
         QTransform eraseLayerView;
+        QHash<QUuid, QPainterPath> wholeEraseOutlines;
         qreal eraseRadius = 0;
         bool eraseChanged = false;
     };
@@ -139,8 +141,8 @@ private:
     void afterRevision(const QUuid &visiblePage, int fallback);
     QRectF erase(QPointF from, QPointF to);
     bool inkLayerMatches() const;
+    bool eraseLayerMatches(const Gesture &gesture) const;
     void rebuildInkLayer();
-    void paintInkLayer(const QList<BoardObject> &objects, const QRegion &dirty);
     void ensureEraseLayer();
     void maskErasedSegment(QPointF from, QPointF to);
     void announce();

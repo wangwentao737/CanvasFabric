@@ -525,6 +525,40 @@ bool BoardCanvas::inkLayerMatches() const
         && inkLayer_.devicePixelRatio() == ratio && inkLayerView_ == transform() && inkLayerPage_ == page().id;
 }
 
+bool BoardCanvas::eraseLayerMatches(const Gesture &gesture) const
+{
+    return !gesture.eraseLayer.isNull() && gesture.eraseLayerView == inkLayerView_
+        && gesture.eraseLayer.size() == inkLayer_.size()
+        && gesture.eraseLayer.devicePixelRatio() == inkLayer_.devicePixelRatio();
+}
+
+static void paintInkLayer(QImage &layer, const QTransform &view, const QList<BoardObject> &objects,
+                          const QRegion &dirty, QHash<QUuid, QPainterPath> *outlines = nullptr)
+{
+    if (layer.isNull() || dirty.isEmpty())
+        return;
+    QPainter painter(&layer);
+    painter.setClipRegion(dirty);
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    painter.fillRect(dirty.boundingRect(), Qt::transparent);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setTransform(view);
+    for (const auto &object : objects) {
+        const auto bounds = view.mapRect(object.approximateBounds()).adjusted(-2, -2, 2, 2).toAlignedRect();
+        if (!dirty.intersects(bounds))
+            continue;
+        if (outlines) {
+            auto found = outlines->constFind(object.id);
+            if (found == outlines->cend())
+                found = outlines->insert(object.id, object.outline());
+            painter.fillPath(found.value(), object.color);
+        } else {
+            painter.fillPath(object.outline(), object.color);
+        }
+    }
+}
+
 void BoardCanvas::rebuildInkLayer()
 {
     const qreal ratio = devicePixelRatioF();
@@ -535,25 +569,7 @@ void BoardCanvas::rebuildInkLayer()
     inkLayer_.fill(Qt::transparent);
     inkLayerView_ = transform();
     inkLayerPage_ = page().id;
-    paintInkLayer(page().objects, QRegion(rect()));
-}
-
-void BoardCanvas::paintInkLayer(const QList<BoardObject> &objects, const QRegion &dirty)
-{
-    if (dirty.isEmpty())
-        return;
-    QPainter painter(&inkLayer_);
-    painter.setClipRegion(dirty);
-    painter.setCompositionMode(QPainter::CompositionMode_Source);
-    painter.fillRect(dirty.boundingRect(), Qt::transparent);
-    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setTransform(inkLayerView_);
-    for (const auto &object : objects) {
-        const auto bounds = inkLayerView_.mapRect(object.approximateBounds()).adjusted(-2, -2, 2, 2).toAlignedRect();
-        if (dirty.intersects(bounds))
-            painter.fillPath(object.outline(), object.color);
-    }
+    paintInkLayer(inkLayer_, inkLayerView_, page().objects, QRegion(rect()));
 }
 
 void BoardCanvas::maskErasedSegment(QPointF from, QPointF to)
@@ -579,12 +595,14 @@ void BoardCanvas::ensureEraseLayer()
 {
     if (!inkLayerMatches())
         rebuildInkLayer();
-    if (!gesture_.eraseLayer.isNull() && gesture_.eraseLayerView == inkLayerView_
-        && gesture_.eraseLayer.size() == inkLayer_.size()
-        && gesture_.eraseLayer.devicePixelRatio() == inkLayer_.devicePixelRatio())
+    if (eraseLayerMatches(gesture_))
         return;
     gesture_.eraseLayer = inkLayer_;
     gesture_.eraseLayerView = inkLayerView_;
+    if (gesture_.eraseChanged) {
+        paintInkLayer(gesture_.eraseLayer, gesture_.eraseLayerView, gesture_.erased->pages.at(pageIndex_).objects,
+                      QRegion(rect()), &gesture_.wholeEraseOutlines);
+    }
     if (gesture_.eraseTrace.isEmpty())
         return;
     auto previous = gesture_.eraseTrace.constFirst();
@@ -608,8 +626,8 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
     const auto view = transform();
     const bool transforming = gesture_.action == Action::Move || gesture_.action == Action::Scale;
     const bool erasing = gesture_.eraseChanged;
-    if (!transforming && !erasing) {
-        if (!gesture_.eraseTrace.isEmpty())
+    if (!transforming) {
+        if (erasing || !gesture_.eraseTrace.isEmpty())
             ensureEraseLayer();
         else if (!inkLayerMatches())
             rebuildInkLayer();
@@ -618,7 +636,7 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
             painter.drawImage(QPointF(), layer);
     }
     painter.setTransform(view);
-    if (transforming || erasing || inkLayer_.isNull()) {
+    if (transforming || (erasing ? gesture_.eraseLayer.isNull() : inkLayer_.isNull())) {
         const auto dirty = view.inverted().mapRect(QRectF(event->rect()).adjusted(-2, -2, 2, 2));
         const auto &objects = erasing ? gesture_.erased->pages.at(pageIndex_).objects : page().objects;
         for (const auto &object : objects) {
@@ -1089,7 +1107,7 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
                                                                 : gesture_.drawing.points.constLast().pressure;
         move(local, pressure);
     }
-    const auto gesture = std::exchange(gesture_, Gesture{});
+    auto gesture = std::exchange(gesture_, Gesture{});
     if (gesture.action == Action::Draw) {
         const bool keepInkLayer = inkLayerMatches();
         if (keepInkLayer) {
@@ -1103,7 +1121,10 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
         commit(std::move(document), keepInkLayer);
     } else if (gesture.action == Action::Erase) {
         if (gesture.eraseChanged) {
-            commit(*gesture.erased);
+            const bool keepLayer = inkLayerMatches() && eraseLayerMatches(gesture);
+            if (keepLayer)
+                inkLayer_ = std::move(gesture.eraseLayer);
+            commit(std::move(*gesture.erased), keepLayer);
         } else if (!gesture.eraseTrace.isEmpty()) {
             auto document = history_.document();
             const bool keepLayer = inkLayerMatches();
@@ -1115,7 +1136,7 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
                     QRegion dirty;
                     for (const auto &bounds : std::as_const(changedBounds))
                         dirty += inkLayerView_.mapRect(bounds).adjusted(-2, -2, 2, 2).toAlignedRect();
-                    paintInkLayer(objects, dirty.intersected(rect()));
+                    paintInkLayer(inkLayer_, inkLayerView_, objects, dirty.intersected(rect()));
                 }
                 commit(std::move(document), keepLayer);
             } else {
@@ -1224,10 +1245,15 @@ QRectF BoardCanvas::erase(QPointF from, QPointF to)
         const auto radius = gesture_.eraseRadius;
         return QRectF(from, to).normalized().adjusted(-radius, -radius, radius, radius);
     }
+    ensureEraseLayer();
     auto &objects = gesture_.erased->pages[pageIndex_].objects;
     QRectF dirty;
-    if (eraseObjects(objects, from, to, gesture_.eraseRadius, true, &dirty))
+    if (eraseObjects(objects, from, to, gesture_.eraseRadius, true, &dirty)) {
         gesture_.eraseChanged = true;
+        const auto region = gesture_.eraseLayerView.mapRect(dirty).adjusted(-2, -2, 2, 2).toAlignedRect();
+        paintInkLayer(gesture_.eraseLayer, gesture_.eraseLayerView, objects, QRegion(region.intersected(rect())),
+                      &gesture_.wholeEraseOutlines);
+    }
     return dirty;
 }
 

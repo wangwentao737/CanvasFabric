@@ -112,13 +112,17 @@ std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUui
     return objects;
 }
 
-qreal squaredDistanceToSegment(QPointF point, QPointF from, QPointF to)
+qreal projectOntoSegment(QPointF point, QPointF from, QPointF to)
 {
     const QPointF line = to - from;
     const qreal lengthSquared = QPointF::dotProduct(line, line);
-    const qreal location = lengthSquared > 0
+    return lengthSquared > 0
         ? std::clamp(QPointF::dotProduct(point - from, line) / lengthSquared, 0.0, 1.0) : 0;
-    const QPointF delta = point - (from + line * location);
+}
+
+qreal squaredDistanceToSegment(QPointF point, QPointF from, QPointF to)
+{
+    const QPointF delta = point - (from + (to - from) * projectOntoSegment(point, from, to));
     return QPointF::dotProduct(delta, delta);
 }
 
@@ -198,6 +202,20 @@ struct EraserSweep {
         return squaredDistanceToSegment(point.position, from, to) <= reach * reach;
     }
 
+    qreal closestInkSample(QPointF start, QPointF end) const
+    {
+        const qreal first = projectOntoSegment(from, start, end);
+        if (from == to)
+            return first;
+        QPointF intersection;
+        if (QLineF(start, end).intersects(QLineF(from, to), &intersection) == QLineF::BoundedIntersection)
+            return projectOntoSegment(intersection, start, end);
+        const qreal last = projectOntoSegment(to, start, end);
+        const auto delta = end - start;
+        return squaredDistanceToSegment(start + delta * first, from, to)
+                <= squaredDistanceToSegment(start + delta * last, from, to) ? first : last;
+    }
+
     std::optional<QList<QList<InkPoint>>> cut(const BoardObject &object) const
     {
         const auto &points = object.points;
@@ -240,8 +258,14 @@ struct EraserSweep {
                 const qreal covered = std::hypot(delta.x(), delta.y()) * (range->second - range->first);
                 const auto steps = static_cast<int>(std::ceil(std::clamp(
                     covered / std::max(0.25, radius / 3), 1.0, 4096.0)));
-                for (int step = 0; step <= steps; ++step)
-                    push(std::lerp(range->first, range->second, static_cast<qreal>(step) / steps));
+                // A shallow intersection can fall entirely between two regular samples.
+                const qreal closest = closestInkSample(a.position, b.position);
+                for (int step = 0; step <= steps; ++step) {
+                    const qreal t = std::lerp(range->first, range->second, static_cast<qreal>(step) / steps);
+                    if (step > 0 && previousT < closest && closest < t)
+                        push(closest);
+                    push(t);
+                }
             }
             if (previousT < 1)
                 push(1);
