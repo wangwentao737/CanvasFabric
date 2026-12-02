@@ -1,7 +1,9 @@
 #include "../src/board_canvas.h"
+#include "../src/board_export.h"
 
 #include <QApplication>
 #include <QDebug>
+#include <QTemporaryDir>
 #include <QTest>
 
 #include <initializer_list>
@@ -83,6 +85,70 @@ bool localEraserKeepsBothEndsAndUndoesInOneStep(PenInput &pen)
         && restored.first().outline() == original.outline();
 }
 
+bool eraseCacheMatchesReopenedProjectAndPng(PenInput &pen)
+{
+    BoardCanvas canvas(pen);
+    canvas.resize(640, 360);
+    BoardDocument initial;
+    auto &page = initial.pages.first();
+    page.size = canvas.size();
+    page.background = QColor(32, 42, 57);
+
+    BoardObject red;
+    red.color = QColor(250, 65, 49, 152);
+    red.brush = {9, 33, 1.3};
+    red.points = {{QPointF(70, 160), .2}, {QPointF(315, 160), .9}, {QPointF(570, 160), .45}};
+    BoardObject blue;
+    blue.color = QColor(65, 152, 238, 190);
+    blue.points = {{QPointF(90, 188), .5}, {QPointF(550, 139), .6}};
+    BoardObject shape;
+    shape.kind = ObjectKind::Rectangle;
+    shape.color = QColor(98, 219, 156);
+    shape.brush = {8, 8, 1};
+    shape.points = {{QPointF(410, 226), {}}, {QPointF(570, 285), {}}};
+    page.objects = {red, blue, shape};
+    const auto background = page.background;
+    canvas.setDocument(std::move(initial));
+    canvas.show();
+    QCoreApplication::processEvents();
+    const auto before = canvas.grab().toImage();
+
+    canvas.setTool(Tool::PointEraser);
+    drag(canvas, QPoint(315, 110), {{315, 150}, {315, 185}, {451, 210}}, QPoint(451, 245));
+    const auto committed = canvas.grab().toImage();
+    if (committed == before || !canvas.canUndo())
+        return false;
+
+    QTemporaryDir files;
+    if (!files.isValid())
+        return false;
+    const auto project = files.filePath(QStringLiteral("erased.canvasfabric"));
+    QString error;
+    if (!saveBoard(project, canvas.document(), error))
+        return false;
+    const auto reopened = openBoard(project, error);
+    if (!reopened)
+        return false;
+
+    BoardCanvas rebuilt(pen);
+    rebuilt.resize(canvas.size());
+    rebuilt.setDocument(*reopened);
+    rebuilt.show();
+    QCoreApplication::processEvents();
+    if (rebuilt.grab().toImage() != committed)
+        return false;
+
+    const auto pngFile = files.filePath(QStringLiteral("erased.png"));
+    if (!savePng(pngFile, {rebuilt.page()}, error))
+        return false;
+    const QImage rendered(pngFile);
+    return rendered.size() == QSize(640, 360)
+        && rendered.pixelColor(315, 160) == background
+        && rendered.pixelColor(451, 226) == background
+        && rendered.pixelColor(200, 160) != background
+        && rendered.pixelColor(510, 226) != background;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -91,9 +157,12 @@ int main(int argc, char **argv)
     PenInput pen;
     const bool lassoPassed = lassoExcludesInkOutsideItsOutline(pen);
     const bool eraserPassed = localEraserKeepsBothEndsAndUndoesInOneStep(pen);
+    const bool committedErasePassed = eraseCacheMatchesReopenedProjectAndPng(pen);
     if (!lassoPassed)
         qCritical("Lasso selection included the surrounding rectangle or failed to select the enclosed ink.");
     if (!eraserPassed)
         qCritical("Local eraser removed untouched ink or could not restore the stroke in one undo.");
-    return lassoPassed && eraserPassed ? 0 : 1;
+    if (!committedErasePassed)
+        qCritical("Cached local erasing differed from reopened or exported ink.");
+    return lassoPassed && eraserPassed && committedErasePassed ? 0 : 1;
 }
