@@ -1084,8 +1084,13 @@ private:
         const QSignalBlocker blocker(choices);
         const auto previous = choices->currentData().toString();
         choices->clear();
-        for (auto *screen : QGuiApplication::screens())
+        for (auto *screen : QGuiApplication::screens()) {
             choices->addItem(screen->name(), screen->name());
+            connect(screen, &QScreen::geometryChanged, this, &CanvasFabricWindow::updateDesktopGeometry,
+                    Qt::UniqueConnection);
+            connect(screen, &QScreen::availableGeometryChanged, this, &CanvasFabricWindow::updateDesktopGeometry,
+                    Qt::UniqueConnection);
+        }
         const int previousIndex = choices->findData(previous);
         if (previousIndex >= 0)
             choices->setCurrentIndex(previousIndex);
@@ -1146,8 +1151,7 @@ private:
         desktop_ = surface.get();
         desktop_->winId();
         desktop_->windowHandle()->setScreen(screen);
-        desktop_->setGeometry(screen->geometry());
-        desktop_->resizeDesktopPage(screen->size());
+        updateDesktopGeometry();
         desktop_->setMode(desktopMode_);
         desktop_->setTool(desktopTool_);
         desktop_->show();
@@ -1165,8 +1169,7 @@ private:
                                                MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F9);
         }
         desktop_->setDesktopCapture(capture);
-        if (auto *screen = selectedScreen())
-            desktop_->setGeometry(screen->geometry());
+        updateDesktopGeometry();
         if (desktopMode_ == InputMode::Hand || autoDesktopInput_) {
             const auto scene = desktopMode_ == InputMode::Pen ? DesktopPenSwitch::Scene::DesktopAutomatic
                                                              : DesktopPenSwitch::Scene::DesktopManual;
@@ -1175,7 +1178,17 @@ private:
         } else {
             desktopPenSwitch_.stop();
         }
-        positionDesktopShelf();
+    }
+
+    void updateDesktopGeometry()
+    {
+        if (!onDesktop_ || !desktop_)
+            return;
+        if (auto *screen = selectedScreen()) {
+            desktop_->setGeometry(screen->geometry());
+            desktop_->resizeDesktopPage(screen->size());
+            positionDesktopShelf();
+        }
     }
 
     void releaseHotkey()

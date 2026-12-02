@@ -344,6 +344,21 @@ void BoardHistory::commit(BoardDocument document)
         undo_.removeFirst();
 }
 
+void BoardHistory::resizePage(QUuid pageId, QSizeF size)
+{
+    const auto resize = [&](Revision &revision) {
+        auto &pages = revision.document.pages;
+        const auto page = std::find_if(pages.cbegin(), pages.cend(), [&](const auto &item) { return item.id == pageId; });
+        if (page != pages.cend() && page->size != size)
+            pages[std::distance(pages.cbegin(), page)].size = size;
+    };
+    resize(current_);
+    for (auto &revision : undo_)
+        resize(revision);
+    for (auto &revision : redo_)
+        resize(revision);
+}
+
 bool BoardHistory::undo()
 {
     if (!canUndo())

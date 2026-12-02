@@ -85,7 +85,7 @@
     <header>
       <h1>凡画 S1 Pro 复测清单</h1>
       <p>满足通过条件后勾选。失败或暂时测不了的项目留空，并在页底记下结果。</p>
-      <p class="path">本轮笔输入复测程序 <code>dist/pen-input-r3/CanvasFabric/bin/CanvasFabric.exe</code>。先测侧键橡皮、悬停定位和笔点两处工具控件。</p>
+      <p class="path">本轮各项使用同一份验收版 <code>dist/acceptance/CanvasFabric/bin/CanvasFabric.exe</code>。使用便携包时，在解压目录进入 <code>bin</code> 启动。先测侧键橡皮、悬停定位和笔点两处工具控件。</p>
       <div class="status">
         <output id="progress" aria-live="polite"></output>
         <small id="storage-status"></small>
@@ -136,7 +136,7 @@
 
     <fieldset>
       <legend>工具栏和选项菜单</legend>
-      <p>本组用 <code>dist/tool-panels-r2/CanvasFabric/bin/CanvasFabric.exe</code> 测试。白板和屏幕批注各试一轮。</p>
+      <p>用同一验收版，在白板和屏幕批注各试一轮。</p>
       <label class="item"><input id="tool-controls-activation" type="checkbox"><span><strong>首次点击启用，再点打开选项</strong><small>分别用笔和鼠标测试画笔、橡皮、框选。先切到其他工具，再返回本组，第一次只启用该组，第二次才弹出菜单。</small></span></label>
       <label class="item"><input id="tool-controls-options" type="checkbox"><span><strong>恢复上次选项，擦除范围实际生效</strong><small>切换直线和画笔、整笔擦和局部擦、自由套索和矩形框选，离开再返回时应恢复该组上次选项。局部擦时调整半径，对照擦头和切口宽度。</small></span></label>
       <label class="item"><input id="tool-controls-colors" type="checkbox"><span><strong>可在画笔菜单选常用色、改自定义色</strong><small>检查常用色和自定义色应用到新笔迹。关闭并重开应用后试用保存的自定义色。</small></span></label>
@@ -151,7 +151,8 @@
       <label class="item"><input id="browser-20" type="checkbox"><span><strong>浏览器批注 20 笔</strong><small>覆盖悬停、轻点和快速连写。交替试单击、双击、右击、拖选、拖窗口，以及触控板滚动、缩放和切换应用。</small></span></label>
       <label class="item"><input id="editor-20" type="checkbox"><span><strong>文本编辑器批注 20 笔</strong><small>检查双向接续、原窗口键盘焦点和已有文字选区。用鼠标操作原窗口时画布保持原样。</small></span></label>
       <label class="item"><input id="side-keys-20" type="checkbox"><span><strong>擦除和框选侧键各 20 次</strong><small>检查悬停、接触、按住生效、松开回笔、选区保留，以及擦除和选区编辑结果。</small></span></label>
-      <label class="item"><input id="connection-and-dpi" type="checkbox"><span><strong>拔插、应用切换及 100%／150% 混合缩放</strong><small>检查重连后可继续写字、两侧键能释放、各屏幕边缘可落笔。</small></span></label>
+      <label class="item"><input id="connection-and-dpi" type="checkbox"><span><strong>拔插、应用切换及 100%／150% 混合缩放</strong><small>检查重连后可继续写字、两侧键能释放、各屏幕边缘可落笔。调整批注屏幕的显示缩放后，核对已画墨迹仍可撤销、重做。</small></span></label>
+      <label class="item"><input id="screen-export-retest" type="checkbox"><span><strong>当前屏幕批注可导出单页 PDF</strong><small>用同一段批注各导出一次，分别包含和省略屏幕背景。用 PDF 阅读器核对两份均为单页，含背景的一份没有重复笔迹或浮条。</small></span></label>
       <label class="item"><input id="clean-windows" type="checkbox"><span><strong>全新的 Windows 环境</strong><small>从便携 ZIP 启动，复跑设备切换、热插拔和单页 PDF 导出。</small></span></label>
     </fieldset>
 
@@ -163,7 +164,7 @@
     </fieldset>
 
     <footer>
-      <p>如果侧键漏擦、卡顿或双指针仍出现，可用诊断版 <code>dist/pen-trace/CanvasFabric/bin/CanvasFabric.exe</code>。在「设置」中点「记录笔输入（30 秒）」后复现。到时自动保存，也可手动结束，在该 EXE 同目录找到 <code>CanvasFabric-笔输入-*.txt</code>。</p>
+      <p>如果侧键漏擦、卡顿或双指针仍出现，在同一验收版的「设置」中点「记录笔输入（30 秒）」再复现。到时自动保存，也可手动结束，在该 EXE 同目录找到 <code>CanvasFabric-笔输入-*.txt</code>。</p>
       <p>鼠标操作异常时，点「光标」或按 <kbd>Ctrl+Alt+Shift+F9</kbd> 恢复光标。之后可在模式菜单重新开启自动切换。</p>
     </footer>
   </main>

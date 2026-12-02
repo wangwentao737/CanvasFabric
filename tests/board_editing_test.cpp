@@ -386,6 +386,50 @@ bool eraseCacheMatchesReopenedProjectAndPng(PenInput &pen)
         && rendered.pixelColor(510, 226) != background;
 }
 
+bool desktopResizeRetainsInkHistory(PenInput &pen)
+{
+    BoardCanvas canvas(pen, nullptr, true);
+    canvas.resize(640, 360);
+    canvas.resizeDesktopPage(canvas.size());
+    canvas.show();
+    QCoreApplication::processEvents();
+
+    const auto pageId = canvas.page().id;
+    QTest::mouseClick(&canvas, Qt::LeftButton, {}, QPoint(260, 130));
+    QTest::mouseClick(&canvas, Qt::LeftButton, {}, QPoint(510, 220));
+    const auto strokes = canvas.page().objects;
+    if (strokes.size() != 2)
+        return false;
+
+    canvas.undo();
+    const QSize smaller(450, 300);
+    canvas.resize(smaller);
+    canvas.resizeDesktopPage(smaller);
+    if (canvas.page().id != pageId || canvas.page().size != smaller || !canvas.modified()
+        || !canvas.canUndo() || !canvas.canRedo() || canvas.page().objects.size() != 1)
+        return false;
+
+    canvas.redo();
+    if (canvas.page().size != smaller || canvas.page().objects.size() != 2
+        || canvas.page().objects.last().id != strokes.last().id
+        || canvas.page().objects.last().outline() != strokes.last().outline())
+        return false;
+
+    const QSize larger(800, 500);
+    canvas.resize(larger);
+    canvas.resizeDesktopPage(larger);
+    canvas.undo();
+    canvas.undo();
+    if (canvas.page().size != larger || !canvas.page().objects.isEmpty() || canvas.modified())
+        return false;
+
+    canvas.redo();
+    canvas.redo();
+    return canvas.page().size == larger && canvas.page().objects.size() == 2
+        && canvas.page().objects.first().id == strokes.first().id
+        && canvas.page().objects.first().outline() == strokes.first().outline();
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -400,6 +444,7 @@ int main(int argc, char **argv)
     const bool queuedHoverPassed = BoardEditingTest::queuedHoverDoesNotEndLightErase(pen);
     const bool longStrokePassed = longStrokePreviewMatchesCommittedInk(pen);
     const bool committedErasePassed = eraseCacheMatchesReopenedProjectAndPng(pen);
+    const bool desktopResizePassed = desktopResizeRetainsInkHistory(pen);
     if (!lassoPassed)
         qCritical("Lasso selection included the surrounding rectangle or failed to select the enclosed ink.");
     if (!eraserPassed)
@@ -416,6 +461,8 @@ int main(int argc, char **argv)
         qCritical("The translucent long-stroke preview differed from committed, rebuilt or cancelled ink.");
     if (!committedErasePassed)
         qCritical("Cached local erasing differed from reopened or exported ink.");
+    if (!desktopResizePassed)
+        qCritical("Changing the desktop viewport discarded undo history or changed committed ink.");
     return lassoPassed && eraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
-        && longStrokePassed && committedErasePassed ? 0 : 1;
+        && longStrokePassed && committedErasePassed && desktopResizePassed ? 0 : 1;
 }

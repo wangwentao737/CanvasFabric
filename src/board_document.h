@@ -43,6 +43,7 @@ public:
     const BoardDocument &document() const;
     void reset(BoardDocument document);
     void commit(BoardDocument document);
+    void resizePage(QUuid pageId, QSizeF size);
     bool undo();
     bool redo();
     bool canUndo() const;

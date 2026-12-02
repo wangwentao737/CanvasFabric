@@ -492,10 +492,8 @@ void BoardCanvas::resizeDesktopPage(QSize size)
 {
     if (!desktop_ || page().size == size || size.isEmpty())
         return;
-    auto document = history_.document();
-    document.pages[0].size = size;
-    history_.reset(std::move(document));
-    announce();
+    history_.resizePage(page().id, size);
+    resetPenState();
 }
 
 void BoardCanvas::setDesktopCapture(bool enabled)
