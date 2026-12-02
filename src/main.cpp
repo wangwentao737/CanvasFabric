@@ -216,19 +216,33 @@ public:
 
     ~FloatingShelf() override { input_.detach(*this); }
 
+    void setDragHandle(QWidget *handle) { dragHandle_ = handle; }
+
     bool penSample(const PenSample &sample, QPointF point, std::optional<QPointF> physical = {})
     {
         if (sample.phase == PenPhase::Cancel) {
             if (pressedPointer_ == sample.pointer)
                 releasePenControl();
+            if (dragPointer_ && dragPointer_ == sample.pointer)
+                endDrag();
             return false;
+        }
+        if (dragPointer_ && dragPointer_ == sample.pointer) {
+            if (sample.phase == PenPhase::Move)
+                dragTo(sample.screenPixels / dragPixelRatio_);
+            else if (sample.phase == PenPhase::Up)
+                endDrag();
+            return true;
         }
         if (!isVisible() || QApplication::activePopupWidget() || QApplication::activeModalWidget())
             return false;
 
         auto *control = penControlAt(point);
-        if (!control && physical)
+        bool onHandle = hitDragHandle(point);
+        if (!control && !onHandle && physical) {
             control = penControlAt(*physical);
+            onHandle = hitDragHandle(*physical);
+        }
         if (pressedPointer_ == sample.pointer) {
             if (auto *button = qobject_cast<QAbstractButton *>(pressedControl_.data()))
                 button->setDown(button == control && sample.phase != PenPhase::Up);
@@ -251,13 +265,19 @@ public:
             }
             return true;
         }
-        if (control && !pressedPointer_ && sample.phase == PenPhase::Down) {
-            pressedControl_ = control;
-            pressedPointer_ = sample.pointer;
-            if (auto *button = qobject_cast<QAbstractButton *>(control))
-                button->setDown(true);
+        if (!pressedPointer_ && !dragOffset_ && sample.phase == PenPhase::Down) {
+            if (onHandle && moveShelf) {
+                dragPointer_ = sample.pointer;
+                dragPixelRatio_ = devicePixelRatioF();
+                beginDrag(sample.screenPixels / dragPixelRatio_);
+            } else if (control) {
+                pressedControl_ = control;
+                pressedPointer_ = sample.pointer;
+                if (auto *button = qobject_cast<QAbstractButton *>(control))
+                    button->setDown(true);
+            }
         }
-        return control != nullptr;
+        return control || onHandle;
     }
 
     std::function<void()> restoreCursor;
@@ -270,7 +290,15 @@ protected:
     void hideEvent(QHideEvent *event) override
     {
         releasePenControl();
+        endDrag();
         QFrame::hideEvent(event);
+    }
+
+    bool event(QEvent *event) override
+    {
+        if (event->type() == QEvent::UngrabMouse && !dragPointer_)
+            endDrag();
+        return QFrame::event(event);
     }
 
     bool nativeEvent(const QByteArray &type, void *message, qintptr *result) override
@@ -301,9 +329,8 @@ protected:
 
     void mousePressEvent(QMouseEvent *event) override
     {
-        if (event->button() == Qt::LeftButton && moveShelf) {
-            dragOffset_ = event->globalPosition().toPoint() - pos();
-            setCursor(Qt::ClosedHandCursor);
+        if (event->button() == Qt::LeftButton && moveShelf && !dragOffset_ && !pressedPointer_) {
+            beginDrag(event->globalPosition());
             event->accept();
         } else {
             QFrame::mousePressEvent(event);
@@ -312,8 +339,8 @@ protected:
 
     void mouseMoveEvent(QMouseEvent *event) override
     {
-        if (dragOffset_ && event->buttons().testFlag(Qt::LeftButton)) {
-            moveShelf(event->globalPosition().toPoint() - *dragOffset_);
+        if (dragOffset_ && !dragPointer_ && event->buttons().testFlag(Qt::LeftButton)) {
+            dragTo(event->globalPosition());
             event->accept();
         } else {
             QFrame::mouseMoveEvent(event);
@@ -322,9 +349,8 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent *event) override
     {
-        if (dragOffset_ && event->button() == Qt::LeftButton) {
-            dragOffset_.reset();
-            unsetCursor();
+        if (dragOffset_ && !dragPointer_ && event->button() == Qt::LeftButton) {
+            endDrag();
             event->accept();
         } else {
             QFrame::mouseReleaseEvent(event);
@@ -332,6 +358,31 @@ protected:
     }
 
 private:
+    bool hitDragHandle(QPointF point) const
+    {
+        return dragHandle_ && dragHandle_->isVisible() && QRectF(dragHandle_->geometry()).contains(point);
+    }
+
+    void beginDrag(QPointF position)
+    {
+        dragOffset_ = position - QPointF(pos());
+        setCursor(Qt::ClosedHandCursor);
+    }
+
+    void dragTo(QPointF position)
+    {
+        if (dragOffset_ && moveShelf)
+            moveShelf((position - *dragOffset_).toPoint());
+    }
+
+    void endDrag()
+    {
+        if (dragOffset_)
+            unsetCursor();
+        dragOffset_.reset();
+        dragPointer_ = 0;
+    }
+
     QWidget *penControlAt(QPointF point)
     {
         auto *child = childAt(point.toPoint());
@@ -350,7 +401,10 @@ private:
     PenInput &input_;
     QPointer<QWidget> pressedControl_;
     quint32 pressedPointer_ = 0;
-    std::optional<QPoint> dragOffset_;
+    QPointer<QWidget> dragHandle_;
+    std::optional<QPointF> dragOffset_;
+    quint32 dragPointer_ = 0;
+    qreal dragPixelRatio_ = 1;
 };
 
 QPoint clampShelf(QPoint point, QSize size, QRect bounds)
@@ -548,7 +602,7 @@ private:
         menu.addAction(paletteAction);
     }
 
-    Shelf createShelf(QFrame *frame, bool desktop)
+    Shelf createShelf(FloatingShelf *frame, bool desktop)
     {
         Shelf shelf;
         shelf.frame = frame;
@@ -572,6 +626,7 @@ private:
         grip->setMinimumWidth(23);
         grip->setAttribute(Qt::WA_TransparentForMouseEvents);
         grip->setStyleSheet(QStringLiteral("QLabel { color: #c6dcdf; font-size: 18px; }"));
+        frame->setDragHandle(grip);
         frame->setAccessibleName(QStringLiteral("可拖动的工具栏"));
         controls->addWidget(grip);
         const auto makeButton = [frame](const QString &label) {
