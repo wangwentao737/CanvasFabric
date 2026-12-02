@@ -29,6 +29,7 @@ constexpr USAGE PositionY = 0x31;
 constexpr DWORD PenReleaseDelayMs = 45;
 constexpr DWORD CursorMoveEchoMs = 50;
 constexpr DWORD PenMouseEchoMs = 36;
+constexpr DWORD NativePenActivityMs = 100;
 constexpr int CursorSyncIntervalMs = 24;
 
 struct DigitizerSample {
@@ -471,11 +472,14 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
     if (type == WM_MOUSEMOVE && state_->cursorMove == position
         && GetTickCount() - state_->cursorMoveTime < CursorMoveEchoMs)
         return;
+    const auto penAge = GetTickCount() - state_->nativePenTime;
+    // A driver can tag the compatibility right release differently from its press.
+    if (type == WM_RBUTTONDOWN && state_->nativePenSwitches && penAge < NativePenActivityMs)
+        return;
     // Some pen drivers also move the Windows mouse cursor without the usual pen signature.
     // Ignore that echo for device switching while still forwarding the native event unchanged.
-    if (state_->nativePenPosition && GetTickCount() - state_->nativePenTime < PenMouseEchoMs
-        && (*state_->nativePenPosition - position).manhattanLength() <= 2
-        && (type == WM_MOUSEMOVE || (state_->nativePenSwitches && (type == WM_RBUTTONDOWN || type == WM_RBUTTONUP))))
+    if (type == WM_MOUSEMOVE && state_->nativePenPosition && penAge < PenMouseEchoMs
+        && (*state_->nativePenPosition - position).manhattanLength() <= 2)
         return;
     const auto button = mouseButton(type, event.mouseData);
     if (button) {
@@ -492,7 +496,7 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
         || !contains(state_->overlay, event.pt))
         return;
     const bool penActive = (state_->penContact || state_->nativePenSwitches)
-        && GetTickCount() - state_->nativePenTime < 100;
+        && penAge < NativePenActivityMs;
     if (state_->scene != Scene::DesktopAutomatic) {
         if (state_->sharedPosition && !penActive) {
             state_->sharedPosition.reset();
