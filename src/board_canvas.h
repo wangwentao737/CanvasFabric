@@ -5,6 +5,7 @@
 
 #include <QHash>
 #include <QImage>
+#include <QRegion>
 #include <QSet>
 #include <QWidget>
 
@@ -104,7 +105,11 @@ private:
         QPointF anchor;
         qreal scale = 1;
         BoardObject drawing;
-        QPainterPath strokePreview;
+        QList<QPainterPath> strokeChunks;
+        QRectF strokeBounds;
+        QRegion strokeDirty;
+        QImage strokeLayer;
+        QTransform strokeLayerView;
         QList<QPointF> lasso;
         std::optional<BoardDocument> erased;
         QList<QPointF> eraseTrace;
@@ -145,6 +150,7 @@ private:
     bool inkLayerMatches() const;
     bool eraseLayerMatches(const Gesture &gesture) const;
     void rebuildInkLayer();
+    void updateStrokeLayer();
     void ensureEraseLayer();
     void maskErasedSegment(QPointF from, QPointF to);
     void announce();

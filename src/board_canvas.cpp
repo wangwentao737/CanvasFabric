@@ -33,6 +33,7 @@ namespace {
 constexpr auto ClipboardFormat = "application/x-canvasfabric-objects";
 constexpr qreal EraserPressPressure = 2.0 / 1024;
 constexpr qreal EraserReleasePressure = 1.0 / 1024;
+constexpr qsizetype StrokeChunkPoints = 64;
 const QColor DefaultInk(35, 48, 62);
 const QColor LightInk(249, 250, 251);
 
@@ -66,6 +67,21 @@ QTransform selectionTransform(qreal scale, QPointF anchor, QPointF move)
 {
     return QTransform::fromTranslate(anchor.x() + move.x(), anchor.y() + move.y())
         .scale(scale, scale).translate(-anchor.x(), -anchor.y());
+}
+
+void paintStroke(QPainter &painter, const QList<QPainterPath> &chunks, QRectF modelClip, const QColor &color)
+{
+    if (chunks.size() == 1) {
+        painter.fillPath(chunks.first(), color);
+        return;
+    }
+    QPainterPath visible;
+    visible.setFillRule(Qt::WindingFill);
+    for (const auto &chunk : chunks) {
+        if (chunk.controlPointRect().intersects(modelClip))
+            visible.addPath(chunk);
+    }
+    painter.fillPath(visible, color);
 }
 
 } // namespace
@@ -572,6 +588,38 @@ void BoardCanvas::rebuildInkLayer()
     paintInkLayer(inkLayer_, inkLayerView_, page().objects, QRegion(rect()));
 }
 
+void BoardCanvas::updateStrokeLayer()
+{
+    if (inkLayer_.isNull()) {
+        gesture_.strokeLayer = {};
+        return;
+    }
+    if (gesture_.strokeLayer.size() != inkLayer_.size() || gesture_.strokeLayerView != inkLayerView_
+        || gesture_.strokeLayer.devicePixelRatio() != inkLayer_.devicePixelRatio()) {
+        gesture_.strokeLayer = inkLayer_;
+        gesture_.strokeLayerView = inkLayerView_;
+        gesture_.strokeDirty = inkLayerView_.mapRect(gesture_.strokeBounds).adjusted(-2, -2, 2, 2).toAlignedRect();
+    }
+    const auto dirty = std::exchange(gesture_.strokeDirty, QRegion{}).intersected(rect());
+    if (dirty.isEmpty())
+        return;
+
+    QPainter painter(&gesture_.strokeLayer);
+    if (!painter.isActive()) {
+        gesture_.strokeLayer = {};
+        return;
+    }
+    painter.setClipRegion(dirty);
+    // Restore the committed ink before redrawing the stroke, so each translucent overlap is composed once.
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    painter.drawImage(QPointF(), inkLayer_);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setTransform(inkLayerView_);
+    const auto modelClip = inkLayerView_.inverted().mapRect(QRectF(dirty.boundingRect()).adjusted(-2, -2, 2, 2));
+    paintStroke(painter, gesture_.strokeChunks, modelClip, gesture_.drawing.color);
+}
+
 void BoardCanvas::maskErasedSegment(QPointF from, QPointF to)
 {
     if (gesture_.eraseLayer.isNull())
@@ -631,7 +679,10 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
             ensureEraseLayer();
         else if (!inkLayerMatches())
             rebuildInkLayer();
-        const auto &layer = gesture_.eraseLayer.isNull() ? inkLayer_ : gesture_.eraseLayer;
+        if (gesture_.strokeChunks.size() > 1)
+            updateStrokeLayer();
+        const auto &eraseLayer = gesture_.eraseLayer.isNull() ? inkLayer_ : gesture_.eraseLayer;
+        const auto &layer = gesture_.strokeLayer.isNull() ? eraseLayer : gesture_.strokeLayer;
         if (!layer.isNull())
             painter.drawImage(QPointF(), layer);
     }
@@ -650,9 +701,14 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
             }
         }
     }
-    if (gesture_.action == Action::Draw)
-        painter.fillPath(gesture_.drawing.kind == ObjectKind::Stroke ? gesture_.strokePreview : gesture_.drawing.outline(),
-                         gesture_.drawing.color);
+    if (gesture_.action == Action::Draw && gesture_.strokeLayer.isNull()) {
+        if (gesture_.drawing.kind == ObjectKind::Stroke) {
+            const auto dirty = view.inverted().mapRect(QRectF(event->rect()).adjusted(-2, -2, 2, 2));
+            paintStroke(painter, gesture_.strokeChunks, dirty, gesture_.drawing.color);
+        } else {
+            painter.fillPath(gesture_.drawing.outline(), gesture_.drawing.color);
+        }
+    }
 
     const QColor selectionColor(29, 137, 172);
     const QPen dashed(selectionColor, 1, Qt::DashLine);
@@ -1035,10 +1091,12 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
         object.color = !desktop_ && color_ == DefaultInk && page().background.lightness() < 100 ? LightInk : color_;
         object.brush = brush_;
         object.points.append({point, pressure});
-        if (object.kind == ObjectKind::Stroke)
-            gesture_.strokePreview = object.outline();
-        else
+        if (object.kind == ObjectKind::Stroke) {
+            gesture_.strokeChunks.append(object.outline());
+            gesture_.strokeBounds = gesture_.strokeChunks.first().controlPointRect();
+        } else {
             object.points.append({point, pressure});
+        }
     }
     placeSelectionBar();
     update();
@@ -1056,9 +1114,16 @@ void BoardCanvas::move(QPointF local, std::optional<qreal> pressure)
         if (object.kind == ObjectKind::Stroke) {
             const auto &last = std::as_const(object.points).last();
             if (last.position != position || last.pressure != pressure) {
-                const auto segment = inkOutline({last, next}, object.brush);
+                QPainterPath segment;
+                appendInkPoint(segment, next, object.brush, &last);
                 dirty = segment.boundingRect();
-                gesture_.strokePreview.addPath(segment);
+                if (object.points.size() % StrokeChunkPoints == 0) {
+                    QPainterPath chunk;
+                    chunk.setFillRule(Qt::WindingFill);
+                    gesture_.strokeChunks.append(std::move(chunk));
+                }
+                gesture_.strokeChunks.last().addPath(segment);
+                gesture_.strokeBounds = gesture_.strokeBounds.united(dirty);
                 object.points.append(next);
             }
         } else {
@@ -1095,8 +1160,12 @@ void BoardCanvas::move(QPointF local, std::optional<qreal> pressure)
     gesture_.last = position;
     if (redrawAll)
         update();
-    else if (!dirty.isEmpty())
-        update(transform().mapRect(dirty).adjusted(-2, -2, 2, 2).toAlignedRect());
+    else if (!dirty.isEmpty()) {
+        const auto repaint = transform().mapRect(dirty).adjusted(-2, -2, 2, 2).toAlignedRect();
+        if (gesture_.strokeChunks.size() > 1)
+            gesture_.strokeDirty += repaint;
+        update(repaint);
+    }
 }
 
 void BoardCanvas::finish(QPointF local, bool includeEndpoint)
@@ -1108,10 +1177,14 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
                                                                 : gesture_.drawing.points.constLast().pressure;
         move(local, pressure);
     }
+    const bool keepDrawLayer = gesture_.action == Action::Draw && inkLayerMatches();
+    if (keepDrawLayer && gesture_.strokeChunks.size() > 1)
+        updateStrokeLayer();
     auto gesture = std::exchange(gesture_, Gesture{});
     if (gesture.action == Action::Draw) {
-        const bool keepInkLayer = inkLayerMatches();
-        if (keepInkLayer) {
+        if (keepDrawLayer && !gesture.strokeLayer.isNull()) {
+            inkLayer_ = std::move(gesture.strokeLayer);
+        } else if (keepDrawLayer) {
             QPainter painter(&inkLayer_);
             painter.setRenderHint(QPainter::Antialiasing);
             painter.setTransform(inkLayerView_);
@@ -1119,7 +1192,7 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
         }
         auto document = history_.document();
         document.pages[pageIndex_].objects.append(gesture.drawing);
-        commit(std::move(document), keepInkLayer);
+        commit(std::move(document), keepDrawLayer);
     } else if (gesture.action == Action::Erase) {
         if (gesture.eraseChanged) {
             const bool keepLayer = inkLayerMatches() && eraseLayerMatches(gesture);

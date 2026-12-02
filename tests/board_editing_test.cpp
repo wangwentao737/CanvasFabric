@@ -213,6 +213,66 @@ bool localEraserCutsBriefGrazingContact()
     return !eraseObjects(objects, QPointF(51.4, 16.1), QPointF(51.4, 16.1), 14, false);
 }
 
+bool longStrokePreviewMatchesCommittedInk(PenInput &pen)
+{
+    BoardCanvas canvas(pen);
+    canvas.resize(640, 360);
+    BoardDocument initial;
+    auto &page = initial.pages.first();
+    page.size = canvas.size();
+    BoardObject backgroundInk;
+    backgroundInk.color = QColor(30, 120, 160, 175);
+    backgroundInk.brush = {14, 14, 1};
+    backgroundInk.points = {{QPointF(310, 45), {}}, {QPointF(310, 320), {}}};
+    page.objects = {backgroundInk};
+    canvas.setDocument(initial);
+    canvas.setSwatch(QColor(165, 40, 125, 168));
+    canvas.show();
+    QCoreApplication::processEvents();
+    const auto before = canvas.grab().toImage();
+
+    const auto draw = [&] {
+        QPoint end(80, 130);
+        QTest::mousePress(&canvas, Qt::LeftButton, {}, end);
+        for (int row = 0; row < 5; ++row) {
+            for (int column = 0; column < 145; ++column) {
+                const int x = 80 + (row % 2 == 0 ? column : 144 - column) * 3;
+                end = QPoint(x, 130 + row * 3 + column % 7);
+                QTest::mouseMove(&canvas, end);
+                if (column % 11 == 0)
+                    QCoreApplication::processEvents();
+            }
+        }
+        return end;
+    };
+
+    const auto end = draw();
+    const auto preview = canvas.grab().toImage();
+    if (preview == before || canvas.page().objects.size() != 1)
+        return false;
+    QTest::mouseRelease(&canvas, Qt::LeftButton, {}, end);
+    if (canvas.page().objects.size() != 2 || canvas.page().objects.last().points.size() < 700
+        || canvas.grab().toImage() != preview)
+        return false;
+
+    BoardCanvas rebuilt(pen);
+    rebuilt.resize(canvas.size());
+    rebuilt.setDocument(canvas.document());
+    rebuilt.show();
+    QCoreApplication::processEvents();
+    if (rebuilt.grab().toImage() != preview)
+        return false;
+    rebuilt.hide();
+    canvas.undo();
+    if (canvas.grab().toImage() != before)
+        return false;
+
+    const auto cancelled = draw();
+    QTest::keyClick(&canvas, Qt::Key_Escape);
+    QTest::mouseRelease(&canvas, Qt::LeftButton, {}, cancelled);
+    return canvas.page().objects.size() == 1 && canvas.grab().toImage() == before;
+}
+
 bool eraseCacheMatchesReopenedProjectAndPng(PenInput &pen)
 {
     BoardCanvas canvas(pen);
@@ -288,6 +348,7 @@ int main(int argc, char **argv)
     const bool wholeEraserPassed = wholeEraserRemovesOnlyHitObjects(pen);
     const bool grazingPassed = localEraserCutsBriefGrazingContact();
     const bool keyReleasePassed = BoardEditingTest::finishesLightEraseAtKeyRelease(pen);
+    const bool longStrokePassed = longStrokePreviewMatchesCommittedInk(pen);
     const bool committedErasePassed = eraseCacheMatchesReopenedProjectAndPng(pen);
     if (!lassoPassed)
         qCritical("Lasso selection included the surrounding rectangle or failed to select the enclosed ink.");
@@ -299,8 +360,10 @@ int main(int argc, char **argv)
         qCritical("Local eraser missed a grazing contact between evenly spaced samples.");
     if (!keyReleasePassed)
         qCritical("Releasing the eraser key during light contact did not preserve the rest of the gesture.");
+    if (!longStrokePassed)
+        qCritical("The translucent long-stroke preview differed from committed, rebuilt or cancelled ink.");
     if (!committedErasePassed)
         qCritical("Cached local erasing differed from reopened or exported ink.");
-    return lassoPassed && eraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed
+    return lassoPassed && eraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && longStrokePassed
         && committedErasePassed ? 0 : 1;
 }

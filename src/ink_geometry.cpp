@@ -16,29 +16,33 @@ qreal inkWidth(const Brush &brush, std::optional<qreal> pressure)
     return brush.minimumWidth + (brush.maximumWidth - brush.minimumWidth) * weight;
 }
 
+void appendInkPoint(QPainterPath &path, const InkPoint &point, const Brush &brush, const InkPoint *previous)
+{
+    const qreal radius = inkWidth(brush, point.pressure) / 2;
+    if (previous) {
+        const qreal previousRadius = inkWidth(brush, previous->pressure) / 2;
+        const QPointF delta = point.position - previous->position;
+        const qreal distance = std::hypot(delta.x(), delta.y());
+        if (previousRadius > 0 && distance > 0) {
+            const QPointF normal(-delta.y() / distance, delta.x() / distance);
+            path.moveTo(previous->position + normal * previousRadius);
+            path.lineTo(previous->position - normal * previousRadius);
+            path.lineTo(point.position - normal * radius);
+            path.lineTo(point.position + normal * radius);
+            path.closeSubpath();
+        }
+    }
+    path.addEllipse(point.position, radius, radius);
+}
+
 QPainterPath inkOutline(const QList<InkPoint> &points, const Brush &brush)
 {
     QPainterPath path;
     path.setFillRule(Qt::WindingFill);
-    QPointF previous;
-    qreal previousRadius = 0;
+    const InkPoint *previous = nullptr;
     for (const auto &point : points) {
-        const qreal radius = inkWidth(brush, point.pressure) / 2;
-        if (previousRadius > 0) {
-            const QPointF delta = point.position - previous;
-            const qreal distance = std::hypot(delta.x(), delta.y());
-            if (distance > 0) {
-                const QPointF normal(-delta.y() / distance, delta.x() / distance);
-                path.moveTo(previous + normal * previousRadius);
-                path.lineTo(previous - normal * previousRadius);
-                path.lineTo(point.position - normal * radius);
-                path.lineTo(point.position + normal * radius);
-                path.closeSubpath();
-            }
-        }
-        path.addEllipse(point.position, radius, radius);
-        previous = point.position;
-        previousRadius = radius;
+        appendInkPoint(path, point, brush, previous);
+        previous = &point;
     }
     return path;
 }

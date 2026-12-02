@@ -142,6 +142,8 @@ Windows 输入适配层把驱动报告转换为统一的落笔、移动、抬笔
 
 工作区使用 Windows x64、Visual Studio 2022、CMake 和 Qt 6.8.3 MSVC x64。验收程序位于 dist/CanvasFabric/bin/CanvasFabric.exe，诊断程序位于同目录的 CanvasFabricInputProbe.exe。便携包解压后从 bin 目录启动，保留运行库和 plugins 目录。
 
+长笔画优化版的验收程序和便携包在 dist/long-stroke 中，程序入口为 dist/long-stroke/CanvasFabric/bin/CanvasFabric.exe。原 dist/CanvasFabric 目录的程序在打包时正在运行，复测记录请注明所用 EXE 目录。
+
 在项目根目录运行以下 PowerShell 命令。CMAKE_PREFIX_PATH 指向已经准备在项目内的 Qt SDK。
 
 ~~~powershell
@@ -202,6 +204,8 @@ cpack --config build/CPackConfig.cmake -C Release -B "$PWD/dist"
 画布上的笔尖用小圆点表示，局部橡皮用圆圈显示擦除范围。笔尖接触和侧键按住期间暂停主动同步系统光标。画布窗口关闭 Windows 的笔点击及侧键视觉反馈，并在识别设备切换时略过与近期笔位置重合的兼容鼠标移动。 [Windows 窗口视觉反馈](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowfeedbacksetting)
 
 当前页的已提交墨迹缓存于视图内，新增笔迹逐条加入缓存。书写中的笔迹和指针仅更新受影响区域。切页、缩放、撤销或修改已有墨迹时按需重新生成缓存。自由笔以最后一个实际接触采样为终点。
+
+长笔画按采样分段，只用与当前脏区相交的轮廓更新预览。在同一区域先恢复已提交墨迹，再一次绘制相交轮廓，以保留半透明笔画相交处的颜色。抬笔复用已经绘制的图层，工程仍保存原始点列。避开单次抬笔重画长笔画后，在预置 720 条笔迹、连续 2,880 次采样的离屏测试中，白板提交从约 39 毫秒降至 0.8 毫秒，批注从约 114 毫秒降至 1.1 毫秒。该样例的预览、提交和从点列重建的画布逐像素一致。
 
 相同配置的隔离绘制基准预置 720 条笔迹，验证了每种场景均完成 70 次输入和重绘。白板由约 13.1 秒降至 5 毫秒以内，屏幕批注由约 18.9 秒降至 5 毫秒以内。隔离交互也验证了手模式用笔点击选区按钮，以及新笔迹采用保存的自定义色和笔宽。
 

@@ -85,7 +85,7 @@
     <header>
       <h1>凡画 S1 Pro 复测清单</h1>
       <p>满足通过条件后勾选。失败或暂时测不了的项目留空，并在页底记下结果。</p>
-      <p class="path">白板程序 <code>dist/CanvasFabric/bin/CanvasFabric.exe</code>。先测轻压、密集笔迹和书写定位。</p>
+      <p class="path">新版测试程序 <code>dist/long-stroke/CanvasFabric/bin/CanvasFabric.exe</code>。先测轻压、密集笔迹和书写定位。</p>
       <div class="status">
         <output id="progress" aria-live="polite"></output>
         <small id="storage-status"></small>
@@ -105,7 +105,7 @@
     <fieldset>
       <legend>密集笔迹</legend>
       <p>可用自己的密集笔记。独立白板也可打开 <a href="build/validation/artifacts/user-retest/dense-ink-720.canvasfabric" download>720 条笔迹样本</a>。</p>
-      <label class="item"><input id="whiteboard-dense" type="checkbox"><span><strong>白板 · 快写和两种橡皮</strong><small>快写时笔迹跟手。局部擦只移除扫过的区域，整笔擦只移除命中的完整笔迹。留意拖动和抬笔时是否卡顿。</small></span></label>
+      <label class="item"><input id="whiteboard-dense" type="checkbox"><span><strong>白板 · 快写和两种橡皮</strong><small>快写后连续画一条长线，留意笔迹是否跟手、抬笔是否停顿。局部擦只移除扫过的区域，整笔擦只移除命中的完整笔迹。留意橡皮拖动和抬笔时是否卡顿。</small></span></label>
       <label class="item"><input id="annotation-dense" type="checkbox"><span><strong>屏幕批注 · 快写和两种橡皮</strong><small>在同一区域积累多条实际批注后，重复白板步骤。</small></span></label>
     </fieldset>
 
@@ -144,7 +144,7 @@
 
     <fieldset>
       <legend><label for="notes">测试备注</label></legend>
-      <p id="notes-hint">写下失败或待测的项目、白板或批注、工具栏或侧键、显示缩放和异常发生的时刻。</p>
+      <p id="notes-hint">写下使用的 EXE 目录、失败或待测的项目、白板或批注、工具栏或侧键、显示缩放和异常发生的时刻。</p>
       <textarea id="notes" aria-describedby="notes-hint" placeholder="例如：屏幕批注 · 擦除侧键 · 150% · 轻点无反应，拖动后能擦"></textarea>
       <button id="download" type="button" disabled>下载测试结果</button>
     </fieldset>
