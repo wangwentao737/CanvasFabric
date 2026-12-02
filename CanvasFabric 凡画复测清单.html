@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CanvasFabric · 凡画 S1 Pro 复测清单</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 16px/1.65 "Microsoft YaHei UI", "PingFang SC", sans-serif;
+      color: #183237;
+      background: #f2f6f5;
+      accent-color: #087467;
+      --line: #d8e5e2;
+      --muted: #446264;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(900px, calc(100% - 32px)); margin: 36px auto 64px; }
+    h1 { font-size: clamp(1.65rem, 5vw, 2.4rem); line-height: 1.2; margin: 0 0 12px; }
+    p { margin: 0 0 10px; }
+    a { color: #086459; text-underline-offset: .18em; }
+    code, kbd { font-family: Consolas, "Microsoft YaHei UI", monospace; overflow-wrap: anywhere; }
+    header { border-bottom: 1px solid var(--line); padding-bottom: 19px; margin-bottom: 24px; }
+    .path, .hint, small { color: var(--muted); }
+    .path { font-size: .92rem; }
+    .status {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      margin-top: 16px;
+    }
+    output { font-weight: 700; }
+    fieldset {
+      min-width: 0;
+      margin: 0 0 22px;
+      padding: 6px 18px 12px;
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+    legend { font-size: 1.2rem; font-weight: 700; padding: 0 7px; }
+    fieldset > p { font-size: .92rem; margin: 0; padding: 4px 0; color: var(--muted); }
+    .item { display: flex; align-items: flex-start; gap: 12px; padding: 11px 0; cursor: pointer; }
+    .item + .item { border-top: 1px solid #e8efed; }
+    .item input { width: 20px; height: 20px; margin: .22em 0 0; flex: none; cursor: pointer; }
+    .item span { min-width: 0; }
+    .item small { display: block; margin-top: 2px; font-size: .9rem; }
+    .item:hover strong { color: #087467; }
+    textarea {
+      width: 100%;
+      min-height: 108px;
+      padding: 10px 12px;
+      border: 1px solid #a8c2bd;
+      border-radius: 8px;
+      background: #fff;
+      color: inherit;
+      font: inherit;
+      resize: vertical;
+    }
+    button {
+      margin-top: 8px;
+      border: 0;
+      border-radius: 8px;
+      background: #086b60;
+      color: #fff;
+      font: inherit;
+      font-weight: 700;
+      padding: 9px 16px;
+      cursor: pointer;
+    }
+    button:hover { background: #07574e; }
+    :focus-visible { outline: 2px solid #087467; outline-offset: 3px; }
+    footer { color: var(--muted); font-size: .92rem; margin-top: 18px; }
+    @media (max-width: 540px) {
+      main { margin-top: 20px; }
+      fieldset { padding-inline: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>凡画 S1 Pro 复测清单</h1>
+      <p>满足通过条件后勾选。失败或暂时测不了的项目留空，并在页底记下结果。</p>
+      <p class="path">白板程序 <code>dist/CanvasFabric/bin/CanvasFabric.exe</code>。先测轻压、密集笔迹和书写定位。</p>
+      <div class="status">
+        <output id="progress" aria-live="polite"></output>
+        <small id="storage-status"></small>
+      </div>
+      <noscript><p>勾选仍可使用。启用 JavaScript 后可保存进度和下载结果。</p></noscript>
+    </header>
+
+    <fieldset>
+      <legend>轻压橡皮</legend>
+      <p>先用画笔轻点留一个点，再用同样力度轻点粗线中心和擦过边缘。悬停时笔迹保持原样。抬笔后切口仍在，两端保留，撤销一次能复原。</p>
+      <label class="item"><input id="whiteboard-tool-eraser" type="checkbox"><span><strong>白板 · 工具栏「局部擦」</strong><small>检查轻点、擦边和抬笔后的切口。</small></span></label>
+      <label class="item"><input id="whiteboard-side-eraser" type="checkbox"><span><strong>白板 · 按住擦除侧键</strong><small>拖动时只有一个指针。保持轻压先松键，擦除在松键处结束，抬笔后再次落笔才书写。</small></span></label>
+      <label class="item"><input id="annotation-tool-eraser" type="checkbox"><span><strong>屏幕批注 · 工具栏「局部擦」</strong><small>检查轻点、擦边和抬笔后的切口。</small></span></label>
+      <label class="item"><input id="annotation-side-eraser" type="checkbox"><span><strong>屏幕批注 · 按住擦除侧键</strong><small>重复轻压和先松键步骤，检查指针和下一笔。</small></span></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>密集笔迹</legend>
+      <p>可用自己的密集笔记。独立白板也可打开 <a href="build/validation/artifacts/user-retest/dense-ink-720.canvasfabric" download>720 条笔迹样本</a>。</p>
+      <label class="item"><input id="whiteboard-dense" type="checkbox"><span><strong>白板 · 快写和两种橡皮</strong><small>快写时笔迹跟手。局部擦只移除扫过的区域，整笔擦只移除命中的完整笔迹。留意拖动和抬笔时是否卡顿。</small></span></label>
+      <label class="item"><input id="annotation-dense" type="checkbox"><span><strong>屏幕批注 · 快写和两种橡皮</strong><small>在同一区域积累多条实际批注后，重复白板步骤。</small></span></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>书写定位和边缘</legend>
+      <p>试轻重变化、快写和抬笔，再把笔移出感应范围，保持鼠标静止后写第二笔。墨迹跟随笔尖标记并能到达底边。打开橡皮菜单时，画布上的旧笔尖标记消失。</p>
+      <label class="item"><input id="whiteboard-position" type="checkbox"><span><strong>白板 · 笔迹对齐，底边可达</strong><small>若出现偏移，记下落笔、中段或抬笔。</small></span></label>
+      <label class="item"><input id="annotation-position" type="checkbox"><span><strong>屏幕批注 · 笔迹对齐，底边可达</strong><small>若出现偏移，记下落笔、中段或抬笔。</small></span></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>手模式、套索和选区</legend>
+      <label class="item"><input id="hand-mouse" type="checkbox"><span><strong>屏幕批注 · 手模式可用鼠标写字</strong><small>点「光标」后选「手模式」，直接按住鼠标左键写一笔。再点「光标」，可继续操作桌面。</small></span></label>
+      <label class="item"><input id="lasso-copy" type="checkbox"><span><strong>白板 · 用笔操作套索菜单</strong><small>按住框选侧键画凹形套索，确认凹口外的墨迹保持原样。松键后用笔点「复制」，换页粘贴并编辑副本，原页保持原样。</small></span></label>
+      <label class="item"><input id="annotation-selection" type="checkbox"><span><strong>屏幕批注 · 拖动选区后操作原窗口</strong><small>先在编辑器选中文字，再用笔框选、拖动批注。编辑器保留选择和焦点。随后用鼠标拖选文字并键入，批注选区和笔迹应保留。</small></span></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>设备切换和浮动工具栏</legend>
+      <label class="item"><input id="manual-tools" type="checkbox"><span><strong>工具栏可手动切换光标和画笔</strong><small>点光标后操作网页，点画笔后用笔批注。笔尖批注时网页链接保持原状。</small></span></label>
+      <label class="item"><input id="automatic-mouse" type="checkbox"><span><strong>屏幕批注 · 自动切换鼠标和笔</strong><small>笔模式开启「自动切换（验收）」。在链接旁写一笔，抬笔后直接点击、滚动，再用笔写。检查两次首笔、首次点击和首次滚动。两种设备从对方停下的位置接续。</small></span></label>
+      <label class="item"><input id="toolbar-gap" type="checkbox"><span><strong>从光标与画笔按钮之间的间隙接手</strong><small>写完后分别从间隙开始移动、点击或滚动，确认下方窗口收到操作。</small></span></label>
+      <label class="item"><input id="toolbar-position" type="checkbox"><span><strong>拖动浮条后切换设备，位置保持</strong><small>用左侧手柄拖动浮条，随后交替使用鼠标和笔。</small></span></label>
+      <label class="item"><input id="annotation-exit" type="checkbox"><span><strong>屏幕批注可直接退出</strong><small>有未保存白板内容时点退出，选择取消仍留在批注。确认退出后原窗口可继续操作。</small></span></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>正式发布验收</legend>
+      <p>记录驱动状态、Windows 版本、显示比例和失败次数。全部完成后再集中复测高漫 WH851。</p>
+      <label class="item"><input id="browser-20" type="checkbox"><span><strong>浏览器批注 20 笔</strong><small>覆盖悬停、轻点和快速连写。交替试单击、双击、右击、拖选、拖窗口，以及触控板滚动、缩放和切换应用。</small></span></label>
+      <label class="item"><input id="editor-20" type="checkbox"><span><strong>文本编辑器批注 20 笔</strong><small>检查双向接续、原窗口键盘焦点和已有文字选区。用鼠标操作原窗口时画布保持原样。</small></span></label>
+      <label class="item"><input id="side-keys-20" type="checkbox"><span><strong>擦除和框选侧键各 20 次</strong><small>检查悬停、接触、按住生效、松开回笔、选区保留，以及擦除和选区编辑结果。</small></span></label>
+      <label class="item"><input id="connection-and-dpi" type="checkbox"><span><strong>拔插、应用切换及 100%／150% 混合缩放</strong><small>检查重连后可继续写字、两侧键能释放、各屏幕边缘可落笔。</small></span></label>
+      <label class="item"><input id="clean-windows" type="checkbox"><span><strong>全新的 Windows 环境</strong><small>从便携 ZIP 启动，复跑设备切换、热插拔和单页 PDF 导出。</small></span></label>
+    </fieldset>
+
+    <fieldset>
+      <legend><label for="notes">测试备注</label></legend>
+      <p id="notes-hint">写下失败或待测的项目、白板或批注、工具栏或侧键、显示缩放和异常发生的时刻。</p>
+      <textarea id="notes" aria-describedby="notes-hint" placeholder="例如：屏幕批注 · 擦除侧键 · 150% · 轻点无反应，拖动后能擦"></textarea>
+      <button id="download" type="button" disabled>下载测试结果</button>
+    </fieldset>
+
+    <footer>
+      鼠标操作异常时，点「光标」或按 <kbd>Ctrl+Alt+Shift+F9</kbd> 恢复光标。之后可在模式菜单重新开启自动切换。
+    </footer>
+  </main>
+  <script>
+    const storageKey = "canvasfabric-fansjoy-retest-v1";
+    const checks = [...document.querySelectorAll("input[type=checkbox]")];
+    const notes = document.querySelector("#notes");
+    const progress = document.querySelector("#progress");
+    const status = document.querySelector("#storage-status");
+    const button = document.querySelector("#download");
+
+    function restore() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(storageKey) || "{}");
+        if (Array.isArray(saved.checked)) {
+          checks.forEach(check => { check.checked = saved.checked.includes(check.id); });
+        }
+        if (typeof saved.notes === "string") notes.value = saved.notes;
+        status.textContent = "进度保存在当前浏览器";
+      } catch {
+        status.textContent = "当前浏览器无法恢复本地进度";
+      }
+    }
+
+    function updateProgress() {
+      const checked = checks.filter(check => check.checked);
+      progress.textContent = `已通过 ${checked.length} / ${checks.length} 项`;
+      return checked;
+    }
+
+    function save() {
+      const checked = updateProgress().map(check => check.id);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify({ checked, notes: notes.value }));
+        status.textContent = "进度保存在当前浏览器";
+      } catch {
+        status.textContent = "当前浏览器无法保存进度，请下载测试结果";
+      }
+    }
+
+    restore();
+    updateProgress();
+    checks.forEach(check => check.addEventListener("change", save));
+    notes.addEventListener("input", save);
+    button.disabled = false;
+    button.addEventListener("click", () => {
+      const lines = ["CanvasFabric · 凡画 S1 Pro 复测结果", new Date().toLocaleString("zh-CN"),
+        progress.textContent, ""];
+      for (const group of document.querySelectorAll("fieldset")) {
+        const groupChecks = group.querySelectorAll("input[type=checkbox]");
+        if (!groupChecks.length) continue;
+        lines.push(group.querySelector("legend").textContent);
+        for (const check of groupChecks) {
+          const name = check.labels[0].querySelector("strong").textContent;
+          lines.push(`[${check.checked ? "x" : " "}] ${name}`);
+        }
+        lines.push("");
+      }
+      lines.push("测试备注", notes.value.trim() || "（空）");
+      const file = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "CanvasFabric-凡画复测结果.txt";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+  </script>
+</body>
+</html>
