@@ -52,6 +52,7 @@ public:
     qreal zoomPercent() const;
     QString pressureStatus() const;
     Tool selectedTool() const { return tool_; }
+    QColor swatch() const { return color_; }
     Tool visibleTool() const;
 
     void setDocument(BoardDocument document);

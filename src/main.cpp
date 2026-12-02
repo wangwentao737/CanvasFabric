@@ -13,6 +13,7 @@
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QInputDialog>
@@ -31,6 +32,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 #include <QWindow>
 
 #include <windows.h>
@@ -58,6 +60,16 @@ const QString ShelfStyle = QStringLiteral(
     "QToolButton:checked { color: #fff; background: #437d79; }"
     "QToolButton:disabled, QPushButton:disabled { color: #a5b5b7; background: #293e44; }"
     "QToolButton::menu-indicator { image: none; }");
+const QString ToolOptionsStyle = QStringLiteral(
+    "QMenu#toolOptions { background: #f4faf8; color: #17383b; border: 1px solid #88aaa6; padding: 6px; }"
+    "QMenu#toolOptions::item { padding: 8px 18px 8px 32px; min-width: 122px; border: 1px solid transparent; }"
+    "QMenu#toolOptions::item:selected { color: #123d37; background: #deefe9; border: 1px solid #9cbfb4; }"
+    "QMenu#toolOptions::separator { height: 1px; background: #c6dad6; margin: 4px 8px; }"
+    "QToolButton#paletteSwatch { background: #f4faf8; border: 1px solid #b4ccc7; border-radius: 7px; padding: 3px; }"
+    "QToolButton#paletteSwatch:hover, QToolButton#paletteSwatch:focus { background: #deefe9; border-color: #65958a; }"
+    "QToolButton#paletteSwatch:checked { background: #deefe9; border: 2px solid #236c5d; }"
+    "QToolButton#paletteSwatch:pressed { background: #c6e1d8; }"
+    "QLabel#paletteLabel { color: #476861; }");
 
 enum class ToolGroup { Draw, Erase, Select, Cursor };
 
@@ -90,6 +102,29 @@ QIcon swatchIcon(const QColor &color)
     return QIcon(swatch);
 }
 
+void openToolOptions(QToolButton &button, QMenu &menu)
+{
+    constexpr int gap = 6;
+    const auto origin = button.mapToGlobal(QPoint());
+    const auto size = menu.sizeHint();
+    const auto *screen = button.screen();
+    if (!screen) {
+        menu.popup(origin - QPoint(0, size.height() + gap));
+        return;
+    }
+
+    const auto available = screen->availableGeometry();
+    const int below = origin.y() + button.height() + gap;
+    const int spaceAbove = origin.y() - available.top() - gap;
+    const int spaceBelow = available.bottom() - below + 1;
+    const bool opensAbove = size.height() <= spaceAbove || spaceAbove >= spaceBelow;
+    const int x = std::clamp(origin.x(), available.left(),
+                             std::max(available.left(), available.right() - size.width() + 1));
+    const int y = std::clamp(opensAbove ? origin.y() - size.height() - gap : below, available.top(),
+                             std::max(available.top(), available.bottom() - size.height() + 1));
+    menu.popup(QPoint(x, y));
+}
+
 class ShelfMenu final : public QMenu {
 public:
     ShelfMenu(PenInput &input, QWidget *owner) : QMenu(owner), input_(input)
@@ -98,8 +133,7 @@ public:
             input_.attach(*this, [this](const PenSample &sample) { penSample(sample); }, {}, true);
         });
         connect(this, &QMenu::aboutToHide, this, [this] {
-            pressed_.clear();
-            pressedPointer_ = 0;
+            clearPenPress();
             input_.detach(*this);
         });
     }
@@ -107,32 +141,55 @@ public:
     ~ShelfMenu() override { input_.detach(*this); }
 
 private:
+    void clearPenPress()
+    {
+        if (pressedButton_)
+            pressedButton_->setDown(false);
+        pressedButton_.clear();
+        pressed_.clear();
+        pressedPointer_ = 0;
+    }
+
     void penSample(const PenSample &sample)
     {
         if (sample.phase == PenPhase::Cancel) {
-            if (pressedPointer_ == sample.pointer) {
-                pressed_.clear();
-                pressedPointer_ = 0;
-            }
+            if (pressedPointer_ == sample.pointer)
+                clearPenPress();
             return;
         }
-        auto *action = actionAt(sample.local.toPoint());
-        if (action && (!action->isEnabled() || action->isSeparator()))
+        const auto point = sample.local.toPoint();
+        auto *button = qobject_cast<QToolButton *>(childAt(point));
+        if (button && !button->isEnabled())
+            button = nullptr;
+        auto *action = actionAt(point);
+        if (action && (!action->isEnabled() || action->isSeparator() || qobject_cast<QWidgetAction *>(action)))
             action = nullptr;
         setActiveAction(action);
-        if (sample.phase == PenPhase::Down && !pressedPointer_ && action) {
+        if (sample.phase == PenPhase::Down && !pressedPointer_ && (action || button)) {
             pressed_ = action;
+            pressedButton_ = button;
             pressedPointer_ = sample.pointer;
-        } else if (sample.phase == PenPhase::Up && pressedPointer_ == sample.pointer) {
-            const auto pressed = std::exchange(pressed_, {});
-            pressedPointer_ = 0;
-            if (pressed && pressed == action) {
-                QTimer::singleShot(0, this, [this, pressed] {
-                    if (!isVisible() || !pressed || !pressed->isEnabled())
+        }
+        if (pressedPointer_ != sample.pointer)
+            return;
+        if (pressedButton_)
+            pressedButton_->setDown(pressedButton_ == button && sample.phase != PenPhase::Up);
+        if (sample.phase == PenPhase::Up) {
+            const auto pressedAction = pressed_;
+            const auto pressedButton = pressedButton_;
+            clearPenPress();
+            if (pressedButton && pressedButton == button) {
+                QTimer::singleShot(0, this, [this, pressedButton] {
+                    if (isVisible() && pressedButton && pressedButton->isEnabled())
+                        pressedButton->click();
+                });
+            } else if (pressedAction && pressedAction == action) {
+                QTimer::singleShot(0, this, [this, pressedAction] {
+                    if (!isVisible() || !pressedAction || !pressedAction->isEnabled())
                         return;
                     hide();
-                    if (pressed)
-                        pressed->trigger();
+                    if (pressedAction)
+                        pressedAction->trigger();
                 });
             }
         }
@@ -140,6 +197,7 @@ private:
 
     PenInput &input_;
     QPointer<QAction> pressed_;
+    QPointer<QToolButton> pressedButton_;
     quint32 pressedPointer_ = 0;
 };
 
@@ -451,6 +509,45 @@ protected:
     }
 
 private:
+    void addBrushPalette(QMenu &menu)
+    {
+        const std::array<std::pair<QColor, QString>, 8> palette{{
+            {QColor(35, 48, 62), QStringLiteral("深灰")}, {QColor(249, 250, 251), QStringLiteral("白色")},
+            {QColor(222, 36, 59), QStringLiteral("红色")}, {QColor(19, 106, 195), QStringLiteral("蓝色")},
+            {QColor(0, 142, 100), QStringLiteral("绿色")}, {QColor(242, 167, 38), QStringLiteral("黄色")},
+            {QColor(147, 82, 201), QStringLiteral("紫色")}, {QColor(233, 104, 48), QStringLiteral("橙色")}
+        }};
+        auto *paletteAction = new QWidgetAction(&menu);
+        auto *panel = new QWidget;
+        auto *grid = new QGridLayout(panel);
+        grid->setContentsMargins(8, 3, 8, 5);
+        grid->setSpacing(5);
+        auto *label = new QLabel(QStringLiteral("常用色"), panel);
+        label->setObjectName(QStringLiteral("paletteLabel"));
+        grid->addWidget(label, 0, 0, 1, 4);
+        for (int index = 0; index < static_cast<int>(palette.size()); ++index) {
+            const auto &[color, name] = palette[index];
+            auto *swatch = new QToolButton(panel);
+            swatch->setObjectName(QStringLiteral("paletteSwatch"));
+            swatch->setAccessibleName(name);
+            swatch->setToolTip(name);
+            swatch->setCheckable(true);
+            swatch->setIcon(swatchIcon(color));
+            swatch->setIconSize(QSize(22, 22));
+            swatch->setFixedSize(36, 34);
+            grid->addWidget(swatch, 1 + index / 4, index % 4);
+            connect(&menu, &QMenu::aboutToShow, swatch, [this, swatch, color] {
+                swatch->setChecked(!canvas().hasSelection() && canvas().swatch() == color);
+            });
+            connect(swatch, &QToolButton::clicked, &menu, [this, popup = &menu, color] {
+                popup->hide();
+                canvas().setSwatch(color);
+            });
+        }
+        paletteAction->setDefaultWidget(panel);
+        menu.addAction(paletteAction);
+    }
+
     Shelf createShelf(QFrame *frame, bool desktop)
     {
         Shelf shelf;
@@ -529,6 +626,8 @@ private:
         }
         const auto toolMenu = [&](QToolButton *button, ToolGroup group, std::initializer_list<Tool> tools) {
             auto *menu = createMenu(button);
+            menu->setObjectName(QStringLiteral("toolOptions"));
+            menu->setStyleSheet(ToolOptionsStyle);
             button->setCheckable(true);
             auto *variants = new QActionGroup(menu);
             for (const auto tool : tools) {
@@ -543,10 +642,7 @@ private:
                     return;
                 }
                 button->setChecked(true);
-                const auto above = button->mapToGlobal(QPoint(0, -menu->sizeHint().height() - 6));
-                const auto *currentScreen = button->screen();
-                menu->popup(currentScreen && above.y() < currentScreen->availableGeometry().top()
-                    ? button->mapToGlobal(QPoint(0, button->height() + 6)) : above);
+                openToolOptions(*button, *menu);
             });
             connect(menu, &QMenu::aboutToShow, this, [this, variants] {
                 const auto selected = static_cast<int>(canvas().selectedTool());
@@ -573,15 +669,8 @@ private:
         });
         shelf.select = control(QStringLiteral("框选 ▾"));
         toolMenu(shelf.select, ToolGroup::Select, {Tool::RectangleSelection, Tool::Lasso});
-        draw->addSection(QStringLiteral("常用色"));
-        const std::array<std::pair<QColor, QString>, 8> palette{{
-            {QColor(35, 48, 62), QStringLiteral("深灰")}, {QColor(249, 250, 251), QStringLiteral("白色")},
-            {QColor(222, 36, 59), QStringLiteral("红色")}, {QColor(19, 106, 195), QStringLiteral("蓝色")},
-            {QColor(0, 142, 100), QStringLiteral("绿色")}, {QColor(242, 167, 38), QStringLiteral("黄色")},
-            {QColor(147, 82, 201), QStringLiteral("紫色")}, {QColor(233, 104, 48), QStringLiteral("橙色")}
-        }};
-        for (const auto &[color, name] : palette)
-            draw->addAction(swatchIcon(color), name, this, [this, color] { canvas().setSwatch(color); });
+        draw->addSeparator();
+        addBrushPalette(*draw);
         draw->addSeparator();
         shelf.customColor = draw->addAction(QStringLiteral("使用自定义色"), this, [this] { canvas().setSwatch(customColor_); });
         draw->addAction(QStringLiteral("更改自定义色…"), this, [this] { chooseCustomColor(); });

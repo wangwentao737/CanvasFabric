@@ -135,11 +135,12 @@
     </fieldset>
 
     <fieldset>
-      <legend>工具栏功能版</legend>
-      <p>本组用 <code>dist/tool-controls/CanvasFabric/bin/CanvasFabric.exe</code> 测试。白板和屏幕批注各试一轮。</p>
+      <legend>工具栏和选项菜单</legend>
+      <p>本组用 <code>dist/tool-panels/CanvasFabric/bin/CanvasFabric.exe</code> 测试。白板和屏幕批注各试一轮。</p>
       <label class="item"><input id="tool-controls-activation" type="checkbox"><span><strong>首次点击启用，再点打开选项</strong><small>分别用笔和鼠标测试画笔、橡皮、框选。先切到其他工具，再返回本组，第一次只启用该组，第二次才弹出菜单。</small></span></label>
       <label class="item"><input id="tool-controls-options" type="checkbox"><span><strong>恢复上次选项，擦除范围实际生效</strong><small>切换直线和画笔、整笔擦和局部擦、自由套索和矩形框选，离开再返回时应恢复该组上次选项。局部擦时调整半径，对照擦头和切口宽度。</small></span></label>
       <label class="item"><input id="tool-controls-colors" type="checkbox"><span><strong>可在画笔菜单选常用色、改自定义色</strong><small>检查常用色和自定义色应用到新笔迹。关闭并重开应用后试用保存的自定义色。</small></span></label>
+      <label class="item"><input id="tool-panel-appearance" type="checkbox"><span><strong>色板和选中状态清楚，靠近边缘时菜单完整</strong><small>查看画笔菜单两排常用色及当前色边框。按住色块后移开再抬笔，应保留原色。把工具栏拖到屏幕上缘和右侧，再打开三个菜单。</small></span></label>
       <label class="item"><input id="tool-controls-exit" type="checkbox"><span><strong>最右侧的退出按钮直接可点</strong><small>未保存时点退出再点取消，应保持当前场景和工程内容。另试确认退出后窗口全部关闭。</small></span></label>
     </fieldset>
 
