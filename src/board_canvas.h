@@ -145,7 +145,7 @@ private:
 
     void onPen(const PenSample &sample);
     void tracePenRoute(const PenSample &sample, PenPhase phase, QPointF position, Tool tool, QStringView route);
-    PenPhase eraserPhase(const PenSample &sample, Tool tool, bool eraserPressed);
+    PenPhase eraserPhase(const PenSample &sample, Tool tool, bool eraserPressed, bool sideEraser);
     QPushButton *selectionButtonAt(QPointF local) const;
     void setPenCursor(QPointF position, Tool tool);
     QRect penCursorBounds() const;

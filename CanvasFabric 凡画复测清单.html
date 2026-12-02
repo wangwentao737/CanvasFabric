@@ -85,7 +85,7 @@
     <header>
       <h1>凡画 S1 Pro 复测清单</h1>
       <p>满足通过条件后勾选。失败或暂时测不了的项目留空，并在页底记下结果。</p>
-      <p class="path">本轮各项使用 <code id="test-build">dist/press-eraser/CanvasFabric/bin/CanvasFabric.exe</code>。使用便携包时，在解压目录进入 <code>bin</code> 启动。先测压笔后按侧键、屏幕批注的笔迹位置和密集笔迹下的流畅度。</p>
+      <p class="path">本轮各项使用 <code id="test-build">dist/side-eraser-light/CanvasFabric/bin/CanvasFabric.exe</code>。使用便携包时，在解压目录进入 <code>bin</code> 启动。先测侧键轻压和底部浮条悬停，再测密集批注的流畅度与笔迹定位。</p>
       <div class="status">
         <output id="progress" aria-live="polite"></output>
         <small id="storage-status"></small>
@@ -97,9 +97,9 @@
       <legend>轻压橡皮</legend>
       <p>先用画笔轻点留一个点，再用同样力度轻点粗线中心和擦过边缘。悬停时笔迹保持原样。抬笔后切口仍在，两端保留，撤销一次能复原。</p>
       <label class="item"><input id="whiteboard-tool-eraser" type="checkbox"><span><strong>白板 · 工具栏「局部擦」</strong><small>检查轻点、擦边和抬笔后的切口。</small></span></label>
-      <label class="item"><input id="whiteboard-side-eraser" type="checkbox"><span><strong>白板 · 按住擦除侧键</strong><small>拖动时只有一个指针，过程中没有右键菜单。保持轻压先松键，擦除在松键处结束，抬笔后再次落笔才书写。用鼠标右击仍可打开白板菜单。</small></span></label>
+      <label class="item"><input id="whiteboard-side-eraser-light" type="checkbox"><span><strong>白板 · 侧键轻压起擦</strong><small>用工具栏能擦除的相同轻力度试侧键，侧键也应留下切口。拖动时只有一个指针，过程中没有右键菜单。保持轻压先松键，擦除在松键处结束，抬笔后再次落笔才书写。用鼠标右击仍可打开白板菜单。</small></span></label>
       <label class="item"><input id="annotation-tool-eraser" type="checkbox"><span><strong>屏幕批注 · 工具栏「局部擦」</strong><small>检查轻点、擦边和抬笔后的切口。</small></span></label>
-      <label class="item"><input id="annotation-side-eraser" type="checkbox"><span><strong>屏幕批注 · 按住擦除侧键</strong><small>重复轻压和先松键步骤，检查指针和下一笔。抬笔并松键后，用实际鼠标右击检查原窗口能否接手。</small></span></label>
+      <label class="item"><input id="annotation-side-eraser-light" type="checkbox"><span><strong>屏幕批注 · 侧键轻压起擦</strong><small>重复工具栏和侧键的轻压对照，检查悬停不擦、松键后的指针和下一笔。抬笔并松键后，用实际鼠标右击检查原窗口能否接手。</small></span></label>
       <label class="item"><input id="side-eraser-while-pressed" type="checkbox"><span><strong>白板和屏幕批注 · 笔已压住后切橡皮</strong><small>先画几条旧线。从它们上方落笔，保持压住再按擦除侧键，拖过第一条旧线。仍压住笔尖，松开侧键后移动一小段，再按一次侧键擦第二条线，两次都应起擦。松键后到抬笔前不应接出墨迹。轻压和正常力度各重复 5 次。</small></span></label>
     </fieldset>
 
@@ -115,6 +115,7 @@
       <p>先用鼠标停在画布一处，再用笔不落笔、匀速悬停扫过接续点，检查指针是否突然变速或跳动。再试轻重变化、快写和抬笔。把笔移出感应范围，保持鼠标静止后写第二笔。检查墨迹跟随笔尖标记、底边可达，并且打开橡皮菜单时旧标记消失。</p>
       <label class="item"><input id="whiteboard-position" type="checkbox"><span><strong>白板 · 笔迹对齐，底边可达</strong><small>若出现偏移，记下落笔、中段或抬笔。</small></span></label>
       <label class="item"><input id="annotation-position" type="checkbox"><span><strong>屏幕批注 · 笔迹对齐，底边可达</strong><small>连续用笔写一轮，再用鼠标在别处点一下、换回笔写一轮。若有偏移，记下是哪一轮，以及发生在落笔、中段还是抬笔。</small></span></label>
+      <label class="item"><input id="shelf-pen-hover" type="checkbox"><span><strong>白板和屏幕批注 · 进入底部浮条只显示一个指针</strong><small>在手模式、笔模式下各试一次。笔尖不接触，从画布缓慢移到按钮、扫过间隙再返回。再用鼠标在离浮条较远的位置停下，换笔重复。检查是否瞬移、重影、误点击或误落墨。</small></span></label>
     </fieldset>
 
     <fieldset>

@@ -25,6 +25,7 @@ public:
     void setOverlay(HWND window, bool penSelected);
     void receiveRawInput(HRAWINPUT handle);
     void forgetDevice(HANDLE handle);
+    void penOnToolbar(HWND toolbar, const PenSample &sample);
     std::optional<QPoint> penPosition(const PenSample &sample);
 
 private:

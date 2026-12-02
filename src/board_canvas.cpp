@@ -31,6 +31,8 @@ namespace canvasfabric {
 namespace {
 
 constexpr auto ClipboardFormat = "application/x-canvasfabric-objects";
+constexpr qreal RawSideEraserPressPressure = 3.0 / 8191;
+constexpr qreal RawSideEraserReleasePressure = 1.0 / 8191;
 constexpr qreal EraserPressPressure = 2.0 / 1024;
 constexpr qreal EraserReleasePressure = 1.0 / 1024;
 constexpr qsizetype StrokeChunkPoints = 64;
@@ -860,14 +862,18 @@ void BoardCanvas::contextMenuEvent(QContextMenuEvent *event)
         pasteSelection(event->pos());
 }
 
-PenPhase BoardCanvas::eraserPhase(const PenSample &sample, Tool tool, bool eraserPressed)
+PenPhase BoardCanvas::eraserPhase(const PenSample &sample, Tool tool, bool eraserPressed, bool sideEraser)
 {
     const bool eraser = tool == Tool::PointEraser || tool == Tool::WholeEraser;
     const auto force = sample.rawPressure.value_or(sample.pressure.value_or(0));
-    if (lightEraseAwaitingRelease_ == sample.pointer && force <= EraserReleasePressure)
+    const bool hasRawSidePressure = sideEraser && sample.rawPressure.has_value();
+    const auto pressPressure = hasRawSidePressure ? RawSideEraserPressPressure : EraserPressPressure;
+    const auto releasePressure = hasRawSidePressure ? RawSideEraserReleasePressure : EraserReleasePressure;
+    const bool pressureHeld = force > releasePressure;
+    if (lightEraseAwaitingRelease_ == sample.pointer && !pressureHeld)
         lightEraseAwaitingRelease_.reset();
 
-    if (eraserPressed && penPointer_ == sample.pointer && sample.rawPressure.value_or(0) >= EraserPressPressure
+    if (eraserPressed && penPointer_ == sample.pointer && sample.rawPressure.value_or(0) >= RawSideEraserPressPressure
         && (sample.phase == PenPhase::Hover || sample.phase == PenPhase::Up)) {
         lightEraseContact_ = true;
         return PenPhase::Move;
@@ -879,19 +885,19 @@ PenPhase BoardCanvas::eraserPhase(const PenSample &sample, Tool tool, bool erase
             return PenPhase::Move;
         }
         // Releasing the side key changes tools while the same pressure contact is still active.
-        if (sample.phase == PenPhase::Hover && force > EraserReleasePressure)
+        if (sample.phase == PenPhase::Hover && pressureHeld)
             return PenPhase::Move;
         lightEraseContact_ = false;
-        if (force > EraserReleasePressure)
+        if (pressureHeld)
             lightEraseAwaitingRelease_ = sample.pointer;
         return PenPhase::Up;
     }
 
     if (sample.phase == PenPhase::Up && penPointer_ == sample.pointer && gesture_.action == Action::Erase
-        && force > EraserReleasePressure)
+        && pressureHeld)
         lightEraseAwaitingRelease_ = sample.pointer;
     if (eraser && sample.phase == PenPhase::Hover && penPointer_ == 0 && penButtonPointer_ == 0
-        && lightEraseAwaitingRelease_ != sample.pointer && force >= EraserPressPressure)
+        && lightEraseAwaitingRelease_ != sample.pointer && force >= pressPressure)
         return PenPhase::Down;
     return sample.phase;
 }
@@ -969,7 +975,9 @@ void BoardCanvas::onPen(const PenSample &sample)
     const auto currentTool = tool_ == Tool::Cursor ? Tool::Cursor : visibleTool();
     const bool eraserPressed = !previousTemporary && state.temporary == Tool::PointEraser
         && currentTool == Tool::PointEraser;
-    const auto phase = eraserPhase(sample, currentTool, eraserPressed);
+    const bool sideEraser = state.temporary == Tool::PointEraser || previousTemporary == Tool::PointEraser
+        || (suppressPenUntilUp_ && lightEraseContact_);
+    const auto phase = eraserPhase(sample, currentTool, eraserPressed, sideEraser);
     auto position = sample.local;
     if (sharedPenPosition) {
         auto mappedSample = sample;

@@ -211,10 +211,18 @@ public:
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_ShowWithoutActivating);
         setWindowOpacity(ToolbarOpacity);
-        input_.attach(*this, [this](const PenSample &sample) { penSample(sample, sample.local); }, {}, true);
+        input_.attach(*this, [this](const PenSample &sample) {
+            if (nativePenSample && !sample.historical)
+                nativePenSample(sample);
+            penSample(sample, sample.local);
+        }, {}, true);
     }
 
-    ~FloatingShelf() override { input_.detach(*this); }
+    ~FloatingShelf() override
+    {
+        nativePenSample = {};
+        input_.detach(*this);
+    }
 
     void setDragHandle(QWidget *handle) { dragHandle_ = handle; }
 
@@ -237,6 +245,8 @@ public:
         if (!isVisible() || QApplication::activePopupWidget() || QApplication::activeModalWidget())
             return false;
 
+        if (sample.phase == PenPhase::Hover && physical)
+            point = *physical;
         auto *control = penControlAt(point);
         bool onHandle = hitDragHandle(point);
         if (!control && !onHandle && physical) {
@@ -283,6 +293,7 @@ public:
     std::function<void()> restoreCursor;
     std::function<void()> closeShelf;
     std::function<void(QPoint)> moveShelf;
+    std::function<void(const PenSample &)> nativePenSample;
     std::function<void(HRAWINPUT)> rawInput;
     std::function<void(HANDLE)> removedInputDevice;
 
@@ -464,8 +475,18 @@ public:
         };
         boardShelf_ = createShelf(boardToolbar, false);
         routePenToShelf(*board_, *boardToolbar);
+        boardToolbar->nativePenSample = [this, boardToolbar](const PenSample &sample) {
+            if (sample.phase != PenPhase::Cancel)
+                board_->clearPenCursor();
+            desktopPenSwitch_.penOnToolbar(reinterpret_cast<HWND>(boardToolbar->winId()), sample);
+        };
         floating_ = std::make_unique<FloatingShelf>(input_);
         floating_->setWindowTitle(QStringLiteral("屏幕批注工具栏"));
+        floating_->nativePenSample = [this](const PenSample &sample) {
+            if (desktop_ && sample.phase != PenPhase::Cancel)
+                desktop_->clearPenCursor();
+            desktopPenSwitch_.penOnToolbar(reinterpret_cast<HWND>(floating_->winId()), sample);
+        };
         floating_->restoreCursor = [this] {
             if (desktopMode_ == InputMode::Pen)
                 autoDesktopInput_ = false;

@@ -193,6 +193,7 @@ struct DesktopPenSwitch::State {
     bool penSelected = false;
     bool tipDown = false;
     bool penContact = false;
+    bool penOnToolbar = false;
     bool cursorPending = false;
     bool mouseSwitched = false;
     unsigned int mouseButtons = 0;
@@ -277,6 +278,7 @@ void DesktopPenSwitch::stop()
     state_->penSelected = false;
     state_->tipDown = false;
     state_->penContact = false;
+    state_->penOnToolbar = false;
     state_->cursorPending = false;
     state_->mouseSwitched = false;
     state_->mouseButtons = 0;
@@ -379,6 +381,24 @@ void DesktopPenSwitch::forgetDevice(HANDLE handle)
         state_->penMapping.reset();
 }
 
+void DesktopPenSwitch::penOnToolbar(HWND toolbar, const PenSample &sample)
+{
+    if (!active() || state_->toolbar != toolbar || sample.historical)
+        return;
+    if (sample.phase == PenPhase::Cancel) {
+        if (state_->penOnToolbar) {
+            state_->penContact = false;
+            state_->nativePenSwitches = 0;
+        }
+        return;
+    }
+    state_->penOnToolbar = true;
+    state_->penContact = sample.phase == PenPhase::Down || sample.phase == PenPhase::Move;
+    state_->nativePenPosition = sample.screenPixels.toPoint();
+    state_->nativePenTime = GetTickCount();
+    state_->nativePenSwitches = sample.signalsHeld;
+}
+
 std::optional<QPoint> DesktopPenSwitch::penPosition(const PenSample &sample)
 {
     if (sample.phase == PenPhase::Cancel) {
@@ -392,6 +412,7 @@ std::optional<QPoint> DesktopPenSwitch::penPosition(const PenSample &sample)
         || QApplication::activePopupWidget() || QApplication::activeModalWidget())
         return std::nullopt;
 
+    state_->penOnToolbar = false;
     state_->penContact = sample.phase == PenPhase::Down || sample.phase == PenPhase::Move;
     const auto physicalPosition = sample.screenPixels.toPoint();
     state_->nativePenPosition = physicalPosition;
@@ -429,7 +450,7 @@ void DesktopPenSwitch::syncCursor()
 {
     if (!active() || !state_->penSelected || !state_->sharedPosition || state_->mouseSwitched
         || state_->mouseButtons || state_->mouseSequence != state_->penMouseSequence
-        || state_->penContact || state_->nativePenSwitches
+        || state_->penContact || state_->nativePenSwitches || state_->penOnToolbar
         || QApplication::activePopupWidget() || QApplication::activeModalWidget())
         return;
     if (state_->scene == Scene::Whiteboard) {
@@ -444,7 +465,7 @@ void DesktopPenSwitch::syncCursor()
     if (!contains(state_->overlay, target) || hitsToolbar(state_->toolbar, target))
         return;
     POINT current{};
-    if (!GetPhysicalCursorPos(&current))
+    if (!GetPhysicalCursorPos(&current) || hitsToolbar(state_->toolbar, current))
         return;
     if (current.x != target.x || current.y != target.y) {
         state_->cursorMove = position;

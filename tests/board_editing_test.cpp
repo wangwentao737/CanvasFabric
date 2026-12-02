@@ -6,6 +6,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <algorithm>
 #include <initializer_list>
 
 namespace canvasfabric {
@@ -94,7 +95,11 @@ public:
         if (canvas.visibleTool() != Tool::PointEraser || canvas.page().objects.size() != 1 || canvas.canUndo())
             return false;
 
-        sample.rawPressure = 3.0 / 1024;
+        sample.rawPressure = 1.0 / 8191;
+        canvas.onPen(sample);
+        if (canvas.penPointer_ != 0)
+            return false;
+        sample.rawPressure = 3.0 / 8191;
         canvas.onPen(sample);
         sample.historical = true;
         sample.rawPressure = std::nullopt;
@@ -104,7 +109,7 @@ public:
             return false;
 
         sample.historical = false;
-        sample.rawPressure = 3.0 / 1024;
+        sample.rawPressure = 3.0 / 8191;
         sample.local = {300, 173};
         canvas.onPen(sample);
         sample.rawPressure = 0;
@@ -113,7 +118,22 @@ public:
         if (objects.size() != 2 || objects.last().points.last().position != line.points.last().position)
             return false;
         canvas.undo();
-        return canvas.page().objects.size() == 1 && canvas.page().objects.first().id == line.id && !canvas.canUndo();
+        if (canvas.page().objects.size() != 1 || canvas.page().objects.first().id != line.id || canvas.canUndo())
+            return false;
+
+        sample.signalsHeld = 0;
+        canvas.onPen(sample);
+        canvas.setTool(Tool::PointEraser);
+        sample.rawPressure = 3.0 / 8191;
+        canvas.onPen(sample);
+        if (canvas.penPointer_ != 0 || canvas.canUndo())
+            return false;
+        sample.phase = PenPhase::Down;
+        canvas.onPen(sample);
+        sample.phase = PenPhase::Up;
+        sample.rawPressure = 0;
+        canvas.onPen(sample);
+        return canvas.page().objects.size() == 2 && canvas.canUndo();
     }
 
     static bool finishesLightEraseAtKeyRelease(PenInput &pen)
@@ -145,8 +165,8 @@ public:
 
         for (const bool crossesNativeThreshold : {false, true}) {
             canvas.setDocument(initial);
-            send(PenPhase::Hover, {350, 197}, Eraser, 2.0 / 1024);
-            send(PenPhase::Hover, {350, 225}, 0, 3.0 / 1024);
+            send(PenPhase::Hover, {350, 197}, Eraser, 3.0 / 8191);
+            send(PenPhase::Hover, {350, 225}, 0, 4.0 / 8191);
             if (canvas.visibleTool() != Tool::Pen || canvas.page().objects.size() != 2)
                 return false;
 
@@ -155,7 +175,7 @@ public:
                 send(PenPhase::Move, {460, 280}, 0, .1);
                 send(PenPhase::Up, {460, 280}, 0, 0);
             } else {
-                send(PenPhase::Hover, {420, 280}, 0, 3.0 / 1024);
+                send(PenPhase::Hover, {420, 280}, 0, 4.0 / 8191);
                 send(PenPhase::Hover, {460, 280}, 0, 0);
             }
             if (canvas.page().objects.size() != 2)
@@ -389,7 +409,13 @@ bool eraseCacheMatchesReopenedProjectAndPng(PenInput &pen)
     BoardObject red;
     red.color = QColor(250, 65, 49, 152);
     red.brush = {9, 33, 1.3};
-    red.points = {{QPointF(70, 160), .2}, {QPointF(315, 160), .9}, {QPointF(570, 160), .45}};
+    for (int x = 70; x <= 570; x += 5)
+        red.points.append({QPointF(x, 160), (x % 65) / 65.0});
+    QList<BoardObject> testCut{red};
+    QList<QRectF> cutBounds;
+    if (!eraseAlongPath(testCut, {{315, 110}, {315, 185}}, 14, &cutBounds) || cutBounds.isEmpty()
+        || std::any_of(cutBounds.cbegin(), cutBounds.cend(), [](const auto &area) { return area.width() > 110; }))
+        return false;
     BoardObject blue;
     blue.color = QColor(65, 152, 238, 190);
     blue.points = {{QPointF(90, 188), .5}, {QPointF(550, 139), .6}};

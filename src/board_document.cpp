@@ -216,10 +216,11 @@ struct EraserSweep {
                 <= squaredDistanceToSegment(start + delta * last, from, to) ? first : last;
     }
 
-    std::optional<QList<QList<InkPoint>>> cut(const BoardObject &object) const
+    std::optional<QList<QList<InkPoint>>> cut(const BoardObject &object, QRectF *changedBounds) const
     {
         const auto &points = object.points;
-        const qreal reach = radius + object.brush.maximumWidth / 2;
+        const qreal inkRadius = object.brush.maximumWidth / 2;
+        const qreal reach = radius + inkRadius;
         const QRectF bounds = QRectF(from, to).normalized().adjusted(-reach, -reach, reach, reach);
         QList<QList<InkPoint>> parts;
         QList<InkPoint> part;
@@ -227,6 +228,10 @@ struct EraserSweep {
         bool changed = hit;
         if (!hit)
             part.append(points.first());
+        else if (changedBounds) {
+            const auto point = points.first().position;
+            *changedBounds = QRectF(point, point).adjusted(-inkRadius, -inkRadius, inkRadius, inkRadius);
+        }
         for (qsizetype index = 1; index < points.size(); ++index) {
             const auto &a = points.at(index - 1);
             const auto &b = points.at(index);
@@ -236,10 +241,12 @@ struct EraserSweep {
                 continue;
             }
             qreal previousT = 0;
+            bool segmentChanged = hit;
             const auto push = [&](qreal t) {
                 const auto sample = interpolate(a, b, t);
                 const bool nextHit = hits(sample, object.brush);
                 if (nextHit != hit) {
+                    segmentChanged = true;
                     qreal left = previousT;
                     qreal right = t;
                     for (int step = 0; step < 16; ++step) {
@@ -274,6 +281,10 @@ struct EraserSweep {
             }
             if (previousT < 1)
                 push(1);
+            if (changedBounds && segmentChanged) {
+                const auto span = QRectF(a.position, b.position).normalized();
+                *changedBounds = changedBounds->united(span.adjusted(-inkRadius, -inkRadius, inkRadius, inkRadius));
+            }
             if (!hit)
                 part.append(b);
         }
@@ -424,11 +435,12 @@ bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal r
             continue;
         }
         const auto stroke = object.kind == ObjectKind::Stroke ? object : representAsStroke(object);
-        auto parts = sweep.cut(stroke);
+        QRectF modifiedSpans;
+        auto parts = sweep.cut(stroke, changedBounds && object.kind == ObjectKind::Stroke ? &modifiedSpans : nullptr);
         if (!parts)
             continue;
         if (changedBounds)
-            *changedBounds = changedBounds->united(objectBounds);
+            *changedBounds = changedBounds->united(object.kind == ObjectKind::Stroke ? modifiedSpans : objectBounds);
         if (object.kind != ObjectKind::Stroke && parts->size() > 1
             && parts->constFirst().constFirst().position == parts->constLast().constLast().position) {
             auto tail = parts->takeLast();
@@ -479,16 +491,19 @@ bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qre
             continue;
         }
         QList<BoardObject> remaining{object};
-        bool objectChanged = false;
         for (const auto &segment : std::as_const(segments)) {
             if (remaining.isEmpty())
                 break;
-            if (bounds.intersects(segment.bounds))
-                objectChanged |= eraseObjects(remaining, segment.from, segment.to, radius, false);
+            if (!bounds.intersects(segment.bounds))
+                continue;
+            QRectF modifiedSpans;
+            if (eraseObjects(remaining, segment.from, segment.to, radius, false,
+                             changedBounds ? &modifiedSpans : nullptr)) {
+                changed = true;
+                if (changedBounds)
+                    changedBounds->append(modifiedSpans);
+            }
         }
-        if (objectChanged && changedBounds)
-            changedBounds->append(bounds);
-        changed |= objectChanged;
         result.append(remaining);
     }
     if (changed)
