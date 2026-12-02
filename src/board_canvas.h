@@ -145,7 +145,7 @@ private:
 
     void onPen(const PenSample &sample);
     void tracePenRoute(const PenSample &sample, PenPhase phase, QPointF position, Tool tool, QStringView route);
-    PenPhase eraserPhase(const PenSample &sample, Tool tool);
+    PenPhase eraserPhase(const PenSample &sample, Tool tool, bool eraserPressed);
     QPushButton *selectionButtonAt(QPointF local) const;
     void setPenCursor(QPointF position, Tool tool);
     QRect penCursorBounds() const;
@@ -156,7 +156,7 @@ private:
     void cancel();
     void clearSelection();
     void select(const Gesture &gesture);
-    void commit(BoardDocument document, bool keepInkLayer = false);
+    void commit(BoardDocument document, bool keepInkLayer = false, const QRegion &dirty = {});
     void afterRevision(const QUuid &visiblePage, int fallback);
     QRectF erase(QPointF from, QPointF to);
     bool inkLayerMatches() const;
@@ -165,7 +165,7 @@ private:
     void updateStrokeLayer();
     void ensureEraseLayer();
     void maskErasedSegment(QPointF from, QPointF to);
-    void announce();
+    void announce(const QRegion &dirty = {});
     void zoomAt(QPointF local, qreal factor);
     QTransform transform() const;
     QPointF modelPosition(QPointF local) const;

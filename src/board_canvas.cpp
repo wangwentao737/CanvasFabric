@@ -477,7 +477,7 @@ void BoardCanvas::setPenCursor(QPointF position, Tool tool)
         setCursor(Qt::BlankCursor);
     penCursor_ = position;
     penCursorTool_ = tool;
-    update(previous.united(penCursorBounds()));
+    update(QRegion(previous).united(penCursorBounds()));
 }
 
 void BoardCanvas::connectNativeInput(bool enabled)
@@ -860,12 +860,18 @@ void BoardCanvas::contextMenuEvent(QContextMenuEvent *event)
         pasteSelection(event->pos());
 }
 
-PenPhase BoardCanvas::eraserPhase(const PenSample &sample, Tool tool)
+PenPhase BoardCanvas::eraserPhase(const PenSample &sample, Tool tool, bool eraserPressed)
 {
     const bool eraser = tool == Tool::PointEraser || tool == Tool::WholeEraser;
     const auto force = sample.rawPressure.value_or(sample.pressure.value_or(0));
     if (lightEraseAwaitingRelease_ == sample.pointer && force <= EraserReleasePressure)
         lightEraseAwaitingRelease_.reset();
+
+    if (eraserPressed && penPointer_ == sample.pointer && sample.rawPressure.value_or(0) >= EraserPressPressure
+        && (sample.phase == PenPhase::Hover || sample.phase == PenPhase::Up)) {
+        lightEraseContact_ = true;
+        return PenPhase::Move;
+    }
 
     if (lightEraseContact_ && penPointer_ == sample.pointer) {
         if (sample.phase == PenPhase::Down || sample.phase == PenPhase::Move) {
@@ -961,7 +967,9 @@ void BoardCanvas::onPen(const PenSample &sample)
     }
     state.held = relevant;
     const auto currentTool = tool_ == Tool::Cursor ? Tool::Cursor : visibleTool();
-    const auto phase = eraserPhase(sample, currentTool);
+    const bool eraserPressed = !previousTemporary && state.temporary == Tool::PointEraser
+        && currentTool == Tool::PointEraser;
+    const auto phase = eraserPhase(sample, currentTool, eraserPressed);
     auto position = sample.local;
     if (sharedPenPosition) {
         auto mappedSample = sample;
@@ -1022,8 +1030,12 @@ void BoardCanvas::onPen(const PenSample &sample)
         if (!desktop_)
             setFocus(Qt::MouseFocusReason);
         start(Source::Pen, position, sample.pressure, currentTool);
-    } else if (penPointer_ == sample.pointer && phase == PenPhase::Move) {
-        if (!suppressPenUntilUp_ && gesture_.source == Source::Pen) {
+    } else if (penPointer_ == sample.pointer && (phase == PenPhase::Move || phase == PenPhase::Down)) {
+        if (eraserPressed && (gesture_.source == Source::Pen || suppressPenUntilUp_)) {
+            finish(position, sample.phase == PenPhase::Move);
+            suppressPenUntilUp_ = false;
+            start(Source::Pen, position, sample.pressure, currentTool);
+        } else if (phase == PenPhase::Move && !suppressPenUntilUp_ && gesture_.source == Source::Pen) {
             if (previousTemporary && !state.temporary) {
                 finish(position);
                 suppressPenUntilUp_ = true;
@@ -1112,16 +1124,18 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
     if (gesture_.source != Source::None || tool == Tool::Cursor)
         return;
     const auto point = modelPosition(local);
+    const bool hadSelection = hasSelection();
     gesture_.source = source;
     gesture_.tool = tool;
     gesture_.start = point;
     gesture_.last = point;
     const bool eraser = tool == Tool::WholeEraser || tool == Tool::PointEraser;
-    const auto selectedBounds = hasSelection() ? visibleSelection() : QRectF{};
-    if (!eraser && hasSelection() && scaleHandle(selectedBounds).adjusted(-3, -3, 3, 3).contains(local)) {
+    const auto selectedBounds = hadSelection ? visibleSelection() : QRectF{};
+    QRectF inkDirty;
+    if (!eraser && hadSelection && scaleHandle(selectedBounds).adjusted(-3, -3, 3, 3).contains(local)) {
         gesture_.action = Action::Scale;
         gesture_.anchor = modelPosition(selectedBounds.topLeft());
-    } else if (!eraser && hasSelection()
+    } else if (!eraser && hadSelection
                && (selectionPath_.isEmpty() ? selectedBounds.contains(local) : selectionPath_.contains(point))) {
         gesture_.action = Action::Move;
     } else if (tool == Tool::RectangleSelection || tool == Tool::Lasso) {
@@ -1133,7 +1147,7 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
         gesture_.eraseRadius = eraserRadius_ / zoom_;
         if (tool == Tool::WholeEraser)
             gesture_.erased = history_.document();
-        erase(point, point);
+        inkDirty = erase(point, point);
     } else {
         clearSelection();
         gesture_.action = Action::Draw;
@@ -1148,9 +1162,13 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
         } else {
             object.points.append({point, pressure});
         }
+        inkDirty = object.approximateBounds();
     }
     placeSelectionBar();
-    update();
+    if (hadSelection || (gesture_.action != Action::Draw && gesture_.action != Action::Erase))
+        update();
+    else if (!inkDirty.isEmpty())
+        update(transform().mapRect(inkDirty).adjusted(-2, -2, 2, 2).toAlignedRect());
 }
 
 void BoardCanvas::move(QPointF local, std::optional<qreal> pressure)
@@ -1243,7 +1261,10 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
         }
         auto document = history_.document();
         document.pages[pageIndex_].objects.append(gesture.drawing);
-        commit(std::move(document), keepDrawLayer);
+        const auto inkBounds = gesture.strokeChunks.isEmpty() ? gesture.drawing.approximateBounds()
+                                                             : gesture.strokeBounds;
+        const QRegion dirty(inkLayerView_.mapRect(inkBounds).adjusted(-2, -2, 2, 2).toAlignedRect());
+        commit(std::move(document), keepDrawLayer, dirty);
     } else if (gesture.action == Action::Erase) {
         if (gesture.eraseChanged) {
             const bool keepLayer = inkLayerMatches() && eraseLayerMatches(gesture);
@@ -1257,13 +1278,21 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
             auto &objects = document.pages[pageIndex_].objects;
             if (eraseAlongPath(objects, gesture.eraseTrace, gesture.eraseRadius,
                                keepLayer ? &changedBounds : nullptr)) {
+                QRegion dirty;
                 if (keepLayer) {
-                    QRegion dirty;
                     for (const auto &bounds : std::as_const(changedBounds))
                         dirty += inkLayerView_.mapRect(bounds).adjusted(-2, -2, 2, 2).toAlignedRect();
                     paintInkLayer(inkLayer_, inkLayerView_, objects, dirty.intersected(rect()));
+                    // The preview may also have masked edge pixels outside the cut objects.
+                    auto previous = gesture.eraseTrace.constFirst();
+                    for (const auto &point : std::as_const(gesture.eraseTrace)) {
+                        const auto r = gesture.eraseRadius;
+                        const auto span = QRectF(previous, point).normalized().adjusted(-r, -r, r, r);
+                        dirty += inkLayerView_.mapRect(span).adjusted(-2, -2, 2, 2).toAlignedRect();
+                        previous = point;
+                    }
                 }
-                commit(std::move(document), keepLayer);
+                commit(std::move(document), keepLayer, dirty);
             } else {
                 announce();
             }
@@ -1323,12 +1352,12 @@ void BoardCanvas::select(const Gesture &gesture)
     announce();
 }
 
-void BoardCanvas::commit(BoardDocument document, bool keepInkLayer)
+void BoardCanvas::commit(BoardDocument document, bool keepInkLayer, const QRegion &dirty)
 {
     if (!keepInkLayer)
         inkLayer_ = {};
     history_.commit(std::move(document));
-    announce();
+    announce(keepInkLayer ? dirty : QRegion{});
 }
 
 void BoardCanvas::afterRevision(const QUuid &visiblePage, int fallback)
@@ -1382,10 +1411,13 @@ QRectF BoardCanvas::erase(QPointF from, QPointF to)
     return dirty;
 }
 
-void BoardCanvas::announce()
+void BoardCanvas::announce(const QRegion &dirty)
 {
     placeSelectionBar();
-    update();
+    if (dirty.isEmpty())
+        update();
+    else
+        update(dirty);
     if (changed)
         changed();
 }

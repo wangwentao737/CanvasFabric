@@ -12,6 +12,61 @@ namespace canvasfabric {
 
 class BoardEditingTest {
 public:
+    static bool sideEraserTakesOverDuringContact(PenInput &pen)
+    {
+        for (const bool desktop : {false, true}) {
+            BoardCanvas canvas(pen, nullptr, desktop);
+            canvas.resize(700, 390);
+            BoardDocument initial;
+            auto &page = initial.pages.first();
+            page.size = canvas.size();
+            BoardObject line;
+            line.brush = {4, 4, 1};
+            line.points = {{QPointF(80, 180), {}}, {QPointF(610, 180), {}}};
+            page.objects = {line};
+
+            PenSample sample;
+            sample.device = 1;
+            sample.deviceKey = QUuid::createUuid().toString();
+            sample.pointer = 25;
+            const auto send = [&](PenPhase phase, QPointF local, quint32 switches, qreal force) {
+                sample.phase = phase;
+                sample.local = local;
+                sample.signalsHeld = switches;
+                sample.pressure = force;
+                sample.rawPressure = force;
+                canvas.onPen(sample);
+            };
+
+            for (const auto switchPhase : {PenPhase::Move, PenPhase::Hover, PenPhase::Up}) {
+                canvas.setDocument(initial);
+                send(PenPhase::Down, {270, 100}, 0, .1);
+                send(PenPhase::Move, {270, 120}, 0, .1);
+                send(switchPhase, {270, 140}, Eraser, .02);
+                send(switchPhase == PenPhase::Up ? PenPhase::Down : PenPhase::Move, {270, 220}, Eraser, .08);
+                send(PenPhase::Move, {280, 220}, 0, .08);
+                if (canvas.visibleTool() != Tool::Pen || canvas.page().objects.size() != 3)
+                    return false;
+
+                send(switchPhase, {450, 220}, Eraser, .02);
+                send(switchPhase == PenPhase::Up ? PenPhase::Down : PenPhase::Move, {450, 154}, Eraser, .1);
+                send(PenPhase::Up, {650, 280}, 0, 0);
+                if (canvas.page().objects.size() != 4 || canvas.visibleTool() != Tool::Pen)
+                    return false;
+                canvas.undo();
+                if (canvas.page().objects.size() != 3)
+                    return false;
+                canvas.undo();
+                if (canvas.page().objects.size() != 2 || canvas.page().objects.first().id != line.id)
+                    return false;
+                canvas.undo();
+                if (canvas.page().objects.size() != 1 || canvas.canUndo())
+                    return false;
+            }
+        }
+        return true;
+    }
+
     static bool queuedHoverDoesNotEndLightErase(PenInput &pen)
     {
         BoardCanvas canvas(pen);
@@ -442,6 +497,7 @@ int main(int argc, char **argv)
     const bool grazingPassed = localEraserCutsBriefGrazingContact();
     const bool keyReleasePassed = BoardEditingTest::finishesLightEraseAtKeyRelease(pen);
     const bool queuedHoverPassed = BoardEditingTest::queuedHoverDoesNotEndLightErase(pen);
+    const bool sideTakeoverPassed = BoardEditingTest::sideEraserTakesOverDuringContact(pen);
     const bool longStrokePassed = longStrokePreviewMatchesCommittedInk(pen);
     const bool committedErasePassed = eraseCacheMatchesReopenedProjectAndPng(pen);
     const bool desktopResizePassed = desktopResizeRetainsInkHistory(pen);
@@ -457,6 +513,8 @@ int main(int argc, char **argv)
         qCritical("Releasing the eraser key during light contact did not preserve the rest of the gesture.");
     if (!queuedHoverPassed)
         qCritical("A historical hover without raw pressure ended the active light erase.");
+    if (!sideTakeoverPassed)
+        qCritical("The side eraser failed to take over or reengage during the same pen contact.");
     if (!longStrokePassed)
         qCritical("The translucent long-stroke preview differed from committed, rebuilt or cancelled ink.");
     if (!committedErasePassed)
@@ -464,5 +522,5 @@ int main(int argc, char **argv)
     if (!desktopResizePassed)
         qCritical("Changing the desktop viewport discarded undo history or changed committed ink.");
     return lassoPassed && eraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
-        && longStrokePassed && committedErasePassed && desktopResizePassed ? 0 : 1;
+        && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed ? 0 : 1;
 }

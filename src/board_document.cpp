@@ -230,6 +230,11 @@ struct EraserSweep {
         for (qsizetype index = 1; index < points.size(); ++index) {
             const auto &a = points.at(index - 1);
             const auto &b = points.at(index);
+            const auto range = segmentRange(a.position, b.position, bounds);
+            if (!range && !hit) {
+                part.append(b);
+                continue;
+            }
             qreal previousT = 0;
             const auto push = [&](qreal t) {
                 const auto sample = interpolate(a, b, t);
@@ -253,7 +258,7 @@ struct EraserSweep {
                 previousT = t;
                 hit = nextHit;
             };
-            if (const auto range = segmentRange(a.position, b.position, bounds)) {
+            if (range) {
                 const auto delta = b.position - a.position;
                 const qreal covered = std::hypot(delta.x(), delta.y()) * (range->second - range->first);
                 const auto steps = static_cast<int>(std::ceil(std::clamp(

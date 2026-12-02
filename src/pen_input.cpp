@@ -216,7 +216,7 @@ struct PenInput::NativePointerData {
         return result;
     }
 
-    void tracePen(UINT message, const POINTER_PEN_INFO &pen, const RawPenData &switches,
+    void tracePen(UINT message, const POINTER_PEN_INFO &pen, const RawPenData &switches, DWORD receivedAt,
                   const DiagnosticHandler &report)
     {
         const auto &info = pen.pointerInfo;
@@ -235,13 +235,16 @@ struct PenInput::NativePointerData {
             || info.dwTime - previous.loggedTime >= 350 || displaced) {
             previous.state = fingerprint;
             previous.loggedTime = info.dwTime;
+            const auto queuedMs = std::max<LONG>(0, static_cast<LONG>(receivedAt - info.dwTime));
             const auto movement = displaced ? QStringLiteral(" · 相邻样本位移 %1 px／%2 ms").arg(distance).arg(deltaMs) : QString{};
-            report(QStringLiteral("笔#%1 %2 · 帧 %3 · 压力 %4 · %5 · 原始压力 %6 · 屏幕像素 (%7, %8)%9")
+            report(QStringLiteral("笔#%1 %2 · 帧 %3 · 压力 %4 · %5 · 原始压力 %6 · 屏幕像素 (%7, %8)"
+                                  " · 合并帧 %9 · 消息延迟 %10 ms%11")
                        .arg(info.pointerId).arg(pointerMessageName(message)).arg(info.frameId)
                        .arg(pen.penMask & PEN_MASK_PRESSURE ? QString::number(pen.pressure) : QStringLiteral("无"))
                        .arg(state)
                        .arg(switches.reportedPressure ? QString::number(*switches.reportedPressure) : QStringLiteral("无"))
-                       .arg(position.x()).arg(position.y()).arg(movement));
+                       .arg(position.x()).arg(position.y()).arg(info.historyCount)
+                       .arg(queuedMs).arg(movement));
         }
         previous.position = position;
         previous.sampleTime = info.dwTime;
@@ -481,7 +484,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
     const auto raw = nativeData_->read(current, report);
     const auto receivedAt = GetTickCount();
     if (report)
-        nativeData_->tracePen(msg.message, current, raw, report);
+        nativeData_->tracePen(msg.message, current, raw, receivedAt, report);
 
     for (auto it = history.rbegin(); it != history.rend(); ++it) {
         const auto &info = it->pointerInfo;
@@ -506,10 +509,14 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
             if (!raw.tip && msg.message == WM_POINTERUP)
                 contact = false;
         } else if (raw.tip || raw.eraser || raw.barrel || raw.secondBarrel) {
-            // Only the current frame has raw switch values. Use the previous state for older coordinates.
+            // An older frame can extend a confirmed contact when Windows also marks it in contact.
+            // A coalesced hover cannot supply either a contact coordinate or a confirmed release.
             held = state.sample.signalsHeld;
-            if (raw.tip)
-                contact = state.contact;
+            if (raw.tip) {
+                if (state.contact && !contact)
+                    continue;
+                contact = state.contact && contact;
+            }
         }
         const std::optional<qreal> pressure = (it->penMask & PEN_MASK_PRESSURE)
             ? std::optional<qreal>(std::clamp(it->pressure / 1024.0, 0.0, 1.0)) : std::nullopt;
