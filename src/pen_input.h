@@ -33,6 +33,7 @@ struct PenSample {
     QPointF local;
     quint32 timeMs = 0;
     std::optional<qreal> pressure;
+    std::optional<qreal> rawPressure;
     quint32 signalsHeld = 0;
     quint32 nativePenFlags = 0;
     quint32 nativeButtonChange = 0;
@@ -40,6 +41,7 @@ struct PenSample {
 
 QString penSignalName(quint32 signal);
 QString penSignalList(quint32 mask);
+int comparePenFrames(quint64 performance, quint32 frame, quint64 previousPerformance, quint32 previousFrame);
 
 class PenInput final : public QAbstractNativeEventFilter {
 public:
@@ -63,6 +65,7 @@ private:
     struct PointerState {
         quintptr window = 0;
         PenSample sample;
+        std::optional<quint32> frameId;
         quint64 performanceCount = 0;
         bool contact = false;
     };

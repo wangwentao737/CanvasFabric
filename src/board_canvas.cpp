@@ -31,6 +31,8 @@ namespace canvasfabric {
 namespace {
 
 constexpr auto ClipboardFormat = "application/x-canvasfabric-objects";
+constexpr qreal EraserPressPressure = 2.0 / 1024;
+constexpr qreal EraserReleasePressure = 1.0 / 1024;
 const QColor DefaultInk(35, 48, 62);
 const QColor LightInk(249, 250, 251);
 
@@ -414,6 +416,8 @@ void BoardCanvas::resetPenState()
     bindings_.clear();
     activeDevice_ = 0;
     penPointer_ = 0;
+    lightEraseContact_ = false;
+    lightEraseAwaitingRelease_.reset();
     suppressPenUntilUp_ = false;
     announce();
 }
@@ -772,10 +776,40 @@ void BoardCanvas::contextMenuEvent(QContextMenuEvent *event)
         pasteSelection(event->pos());
 }
 
+PenPhase BoardCanvas::eraserPhase(const PenSample &sample, Tool tool)
+{
+    const bool eraser = tool == Tool::PointEraser || tool == Tool::WholeEraser;
+    const auto force = sample.rawPressure.value_or(sample.pressure.value_or(0));
+    if (lightEraseAwaitingRelease_ == sample.pointer && force <= EraserReleasePressure)
+        lightEraseAwaitingRelease_.reset();
+
+    if (lightEraseContact_ && penPointer_ == sample.pointer) {
+        if (sample.phase == PenPhase::Down || sample.phase == PenPhase::Move) {
+            lightEraseContact_ = false;
+            return PenPhase::Move;
+        }
+        if (eraser && sample.phase == PenPhase::Hover && force > EraserReleasePressure)
+            return PenPhase::Move;
+        lightEraseContact_ = false;
+        if (force > EraserReleasePressure)
+            lightEraseAwaitingRelease_ = sample.pointer;
+        return PenPhase::Up;
+    }
+
+    if (sample.phase == PenPhase::Up && penPointer_ == sample.pointer && gesture_.action == Action::Erase
+        && force > EraserReleasePressure)
+        lightEraseAwaitingRelease_ = sample.pointer;
+    if (eraser && sample.phase == PenPhase::Hover && penPointer_ == 0 && penButtonPointer_ == 0
+        && lightEraseAwaitingRelease_ != sample.pointer && force >= EraserPressPressure)
+        return PenPhase::Down;
+    return sample.phase;
+}
+
 void BoardCanvas::onPen(const PenSample &sample)
 {
-    const auto shared = sharedPenPosition ? sharedPenPosition(sample) : std::nullopt;
     if (sample.phase == PenPhase::Cancel) {
+        if (sharedPenPosition)
+            sharedPenPosition(sample);
         clearPenCursor();
         if (penButtonPointer_ == sample.pointer) {
             if (penButton_)
@@ -787,8 +821,11 @@ void BoardCanvas::onPen(const PenSample &sample)
         if (penPointer_ == sample.pointer) {
             cancel();
             penPointer_ = 0;
+            lightEraseContact_ = false;
             suppressPenUntilUp_ = false;
         }
+        if (lightEraseAwaitingRelease_ == sample.pointer)
+            lightEraseAwaitingRelease_.reset();
         announce();
         return;
     }
@@ -796,9 +833,6 @@ void BoardCanvas::onPen(const PenSample &sample)
         clearPenCursor();
         return;
     }
-    auto position = sample.local;
-    if (shared)
-        position += (QPointF(*shared) - sample.screenPixels) / devicePixelRatioF();
     const auto priorTool = visibleTool();
     activeDevice_ = sample.device;
     auto &state = penStates_[sample.device];
@@ -814,7 +848,15 @@ void BoardCanvas::onPen(const PenSample &sample)
     }
     state.held = relevant;
     const auto currentTool = tool_ == Tool::Cursor ? Tool::Cursor : visibleTool();
-    const bool pressureChanged = (sample.phase == PenPhase::Down || sample.phase == PenPhase::Move)
+    const auto phase = eraserPhase(sample, currentTool);
+    auto position = sample.local;
+    if (sharedPenPosition) {
+        auto mappedSample = sample;
+        mappedSample.phase = phase;
+        if (const auto shared = sharedPenPosition(mappedSample))
+            position += (QPointF(*shared) - sample.screenPixels) / devicePixelRatioF();
+    }
+    const bool pressureChanged = (phase == PenPhase::Down || phase == PenPhase::Move)
         && pressureEffective_ != sample.pressure.has_value();
     if (pressureChanged)
         pressureEffective_ = sample.pressure.has_value();
@@ -846,13 +888,16 @@ void BoardCanvas::onPen(const PenSample &sample)
         button->setDown(true);
         return;
     }
-    if (sample.phase == PenPhase::Down && penPointer_ == 0) {
+    if (phase == PenPhase::Down && sample.phase == PenPhase::Hover && button)
+        return;
+    if (phase == PenPhase::Down && penPointer_ == 0) {
         penPointer_ = sample.pointer;
+        lightEraseContact_ = sample.phase == PenPhase::Hover;
         suppressPenUntilUp_ = false;
         if (!desktop_)
             setFocus(Qt::MouseFocusReason);
         start(Source::Pen, position, sample.pressure, currentTool);
-    } else if (penPointer_ == sample.pointer && sample.phase == PenPhase::Move) {
+    } else if (penPointer_ == sample.pointer && phase == PenPhase::Move) {
         if (!suppressPenUntilUp_ && gesture_.source == Source::Pen) {
             if (previousTemporary && !state.temporary) {
                 finish(position);
@@ -864,13 +909,14 @@ void BoardCanvas::onPen(const PenSample &sample)
                 move(position, sample.pressure);
             }
         }
-    } else if (penPointer_ == sample.pointer && sample.phase == PenPhase::Up) {
+    } else if (penPointer_ == sample.pointer && phase == PenPhase::Up) {
         if (!suppressPenUntilUp_ && gesture_.source == Source::Pen) {
             const bool contactPath = gesture_.action == Action::Erase
                 || (gesture_.action == Action::Draw && gesture_.drawing.kind == ObjectKind::Stroke);
             finish(position, !contactPath);
         }
         penPointer_ = 0;
+        lightEraseContact_ = false;
         suppressPenUntilUp_ = false;
     }
     if ((priorTool != visibleTool() || pressureChanged) && changed)

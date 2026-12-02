@@ -190,7 +190,7 @@ struct DesktopPenSwitch::State {
     std::optional<QPoint> mousePosition;
     std::optional<QPoint> sharedPosition;
     std::optional<PenRangeMapping> penMapping;
-    quint32 pointer = 0;
+    quintptr mappedPenDevice = 0;
     quint64 mouseSequence = 0;
     quint64 penMouseSequence = 0;
     std::optional<QPoint> cursorMove;
@@ -293,8 +293,6 @@ void DesktopPenSwitch::setOverlay(HWND window, bool penSelected)
         ++state_->revision;
         state_->cursorPending = false;
         state_->mouseSwitched = false;
-        state_->sharedPosition.reset();
-        state_->penMapping.reset();
         state_->penContact = false;
         state_->nativePenSwitches = 0;
         state_->nativePenPosition.reset();
@@ -350,7 +348,6 @@ void DesktopPenSwitch::receiveRawInput(HRAWINPUT handle)
             continue;
         state_->tipDown = sample->tip;
         if (before && before->inRange && !sample->inRange) {
-            state_->penMapping.reset();
             state_->penContact = false;
             state_->nativePenSwitches = 0;
             selectCursor(PenReleaseDelayMs);
@@ -368,12 +365,13 @@ void DesktopPenSwitch::forgetDevice(HANDLE handle)
         state_->nativePenSwitches = 0;
         selectCursor(0);
     }
+    if (state_->mappedPenDevice == reinterpret_cast<quintptr>(handle))
+        state_->penMapping.reset();
 }
 
 std::optional<QPoint> DesktopPenSwitch::penPosition(const PenSample &sample)
 {
     if (sample.phase == PenPhase::Cancel) {
-        state_->penMapping.reset();
         state_->penContact = false;
         state_->nativePenSwitches = 0;
         return std::nullopt;
@@ -397,11 +395,13 @@ std::optional<QPoint> DesktopPenSwitch::penPosition(const PenSample &sample)
     }
 
     const auto canvas = pixelRect(bounds);
-    if (!state_->penMapping || state_->pointer != sample.pointer || state_->penMapping->canvas() != canvas) {
+    // Windows can assign a new pointer ID when the same pen leaves and re-enters range.
+    // Only a real mouse handoff or a new device/canvas should start a new mapping.
+    if (!state_->penMapping || state_->mappedPenDevice != sample.device || state_->penMapping->canvas() != canvas) {
         state_->penMapping.emplace(penInputBounds(sample.device, canvas), canvas, physicalPosition, *state_->sharedPosition);
     }
     const auto next = state_->penMapping->map(physicalPosition);
-    state_->pointer = sample.pointer;
+    state_->mappedPenDevice = sample.device;
     state_->sharedPosition = next;
     state_->penMouseSequence = state_->mouseSequence;
 
@@ -499,7 +499,11 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
     if (contains(state_->toolbar, event.pt))
         return;
     state_->lastMouseTime = GetTickCount();
-    if (!state_->penSelected || state_->tipDown || penActive)
+    if (state_->tipDown || penActive)
+        return;
+    state_->sharedPosition.reset();
+    state_->penMapping.reset();
+    if (!state_->penSelected)
         return;
     if (!state_->mouseSwitched) {
         state_->mouseSwitched = true;

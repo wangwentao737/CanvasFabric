@@ -124,6 +124,7 @@ private:
     };
 
     void onPen(const PenSample &sample);
+    PenPhase eraserPhase(const PenSample &sample, Tool tool);
     QPushButton *selectionButtonAt(QPointF local) const;
     void setPenCursor(QPointF position, Tool tool);
     QRect penCursorBounds() const;
@@ -172,6 +173,8 @@ private:
     Gesture gesture_;
     TouchState touch_;
     quint32 penPointer_ = 0;
+    bool lightEraseContact_ = false;
+    std::optional<quint32> lightEraseAwaitingRelease_;
     bool suppressPenUntilUp_ = false;
     bool desktop_ = false;
     bool desktopCapture_ = false;
