@@ -43,7 +43,13 @@ private:
             const int inputEdge = input < inputAnchor ? inputMin : inputMax;
             const int canvasEdge = input < inputAnchor ? canvasMin : canvasMax;
             const qreal fraction = qreal(input - inputAnchor) / (inputEdge - inputAnchor);
-            const int canvas = canvasAnchor + qRound(fraction * (canvasEdge - canvasAnchor));
+            const int span = std::abs(canvasEdge - canvasAnchor);
+            const qreal normalRate = qreal(canvasMax - canvasMin) / (inputMax - inputMin);
+            const qreal normalSpan = normalRate * std::abs(inputEdge - inputAnchor);
+            // Match the normal speed on both sides of the handoff, then ease toward the edge.
+            const qreal adjusted = span > 0
+                ? normalSpan * fraction / (span * (1 - fraction) + normalSpan * fraction) : 0;
+            const int canvas = canvasAnchor + qRound(adjusted * (canvasEdge - canvasAnchor));
             if (inputAnchor == inputMin || inputAnchor == inputMax) {
                 // A handoff can land on the very edge of the tablet. Re-anchor on
                 // the first inward movement so returning to that edge can reach it.

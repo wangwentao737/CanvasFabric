@@ -37,6 +37,7 @@ struct PenSample {
     quint32 signalsHeld = 0;
     quint32 nativePenFlags = 0;
     quint32 nativeButtonChange = 0;
+    bool historical = false;
 };
 
 QString penSignalName(quint32 signal);

@@ -22,8 +22,12 @@ int main()
         std::cerr << "The handoff left at least one edge unreachable.\n";
         return 2;
     }
-    if (mapping.map(QPoint(-260, 940)) != QPoint(1040, 530)) {
-        std::cerr << "An intermediate pen movement did not interpolate between the handoff and edge.\n";
+    const QPoint smallStep(12, 12);
+    const auto approach = mouseAnchor - mapping.map(penAnchor - smallStep);
+    const auto departure = mapping.map(penAnchor + smallStep) - mouseAnchor;
+    if (approach.x() <= 0 || approach.y() <= 0 || departure.x() <= 0 || departure.y() <= 0
+        || std::abs(approach.x() - departure.x()) > 2 || std::abs(approach.y() - departure.y()) > 2) {
+        std::cerr << "An even pen movement changed cursor speed abruptly across the handoff point.\n";
         return 3;
     }
 

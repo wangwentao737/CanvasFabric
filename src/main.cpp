@@ -20,6 +20,7 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QSignalBlocker>
+#include <QStyleOptionToolButton>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -48,16 +49,140 @@ const QString ShelfStyle = QStringLiteral(
     "QToolButton:disabled, QPushButton:disabled { color: #a5b5b7; background: #293e44; }"
     "QToolButton::menu-indicator { image: none; }");
 
+class ShelfToolButton final : public QToolButton {
+public:
+    using QToolButton::QToolButton;
+
+    bool opensMenuAt(QPointF point) const
+    {
+        if (!menu())
+            return false;
+        if (popupMode() == QToolButton::InstantPopup)
+            return true;
+        QStyleOptionToolButton option;
+        initStyleOption(&option);
+        return popupMode() == QToolButton::MenuButtonPopup
+            && style()->subControlRect(QStyle::CC_ToolButton, &option, QStyle::SC_ToolButtonMenu, this)
+                   .contains(point.toPoint());
+    }
+};
+
+class ShelfMenu final : public QMenu {
+public:
+    ShelfMenu(PenInput &input, QWidget *owner) : QMenu(owner), input_(input)
+    {
+        connect(this, &QMenu::aboutToShow, this, [this] {
+            input_.attach(*this, [this](const PenSample &sample) { penSample(sample); }, {}, true);
+        });
+        connect(this, &QMenu::aboutToHide, this, [this] {
+            pressed_.clear();
+            pressedPointer_ = 0;
+            input_.detach(*this);
+        });
+    }
+
+    ~ShelfMenu() override { input_.detach(*this); }
+
+private:
+    void penSample(const PenSample &sample)
+    {
+        if (sample.phase == PenPhase::Cancel) {
+            if (pressedPointer_ == sample.pointer) {
+                pressed_.clear();
+                pressedPointer_ = 0;
+            }
+            return;
+        }
+        auto *action = actionAt(sample.local.toPoint());
+        if (action && (!action->isEnabled() || action->isSeparator()))
+            action = nullptr;
+        setActiveAction(action);
+        if (sample.phase == PenPhase::Down && !pressedPointer_ && action) {
+            pressed_ = action;
+            pressedPointer_ = sample.pointer;
+        } else if (sample.phase == PenPhase::Up && pressedPointer_ == sample.pointer) {
+            const auto pressed = std::exchange(pressed_, {});
+            pressedPointer_ = 0;
+            if (pressed && pressed == action) {
+                QTimer::singleShot(0, this, [this, pressed] {
+                    if (!isVisible() || !pressed || !pressed->isEnabled())
+                        return;
+                    hide();
+                    if (pressed)
+                        pressed->trigger();
+                });
+            }
+        }
+    }
+
+    PenInput &input_;
+    QPointer<QAction> pressed_;
+    quint32 pressedPointer_ = 0;
+};
+
 class FloatingShelf final : public QFrame {
 public:
-    explicit FloatingShelf(QWidget *owner = nullptr)
+    explicit FloatingShelf(PenInput &input, QWidget *owner = nullptr)
         : QFrame(owner, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus
-                             | (owner ? Qt::WindowFlags{} : Qt::WindowStaysOnTopHint))
+                             | (owner ? Qt::WindowFlags{} : Qt::WindowStaysOnTopHint)),
+          input_(input)
     {
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_ShowWithoutActivating);
         setWindowOpacity(ToolbarOpacity);
+        input_.attach(*this, [this](const PenSample &sample) { penSample(sample, sample.local); }, {}, true);
     }
+
+    ~FloatingShelf() override { input_.detach(*this); }
+
+    bool penSample(const PenSample &sample, QPointF point, std::optional<QPointF> physical = {})
+    {
+        if (sample.phase == PenPhase::Cancel) {
+            if (pressedPointer_ == sample.pointer)
+                releasePenControl();
+            return false;
+        }
+        if (!isVisible() || QApplication::activePopupWidget() || QApplication::activeModalWidget())
+            return false;
+
+        auto *control = penControlAt(point);
+        if (!control && physical) {
+            point = *physical;
+            control = penControlAt(point);
+        }
+        if (pressedPointer_ == sample.pointer) {
+            if (auto *button = qobject_cast<QAbstractButton *>(pressedControl_.data()))
+                button->setDown(button == control && sample.phase != PenPhase::Up);
+            if (sample.phase == PenPhase::Up) {
+                const auto pressed = pressedControl_;
+                const bool openMenu = opensMenu_;
+                releasePenControl();
+                if (pressed && pressed == control) {
+                    QTimer::singleShot(0, this, [pressed, openMenu] {
+                        if (!pressed || !pressed->isVisible() || !pressed->isEnabled())
+                            return;
+                        if (openMenu)
+                            qobject_cast<QToolButton *>(pressed.data())->showMenu();
+                        else if (auto *button = qobject_cast<QAbstractButton *>(pressed.data()))
+                            button->click();
+                        else if (auto *combo = qobject_cast<QComboBox *>(pressed.data()))
+                            combo->showPopup();
+                    });
+                }
+            }
+            return true;
+        }
+        if (control && !pressedPointer_ && sample.phase == PenPhase::Down) {
+            pressedControl_ = control;
+            pressedPointer_ = sample.pointer;
+            if (auto *tool = dynamic_cast<ShelfToolButton *>(control))
+                opensMenu_ = tool->opensMenuAt(tool->mapFrom(this, point));
+            if (auto *button = qobject_cast<QAbstractButton *>(control))
+                button->setDown(true);
+        }
+        return control != nullptr;
+    }
+
     std::function<void()> restoreCursor;
     std::function<void()> closeShelf;
     std::function<void(QPoint)> moveShelf;
@@ -65,6 +190,12 @@ public:
     std::function<void(HANDLE)> removedInputDevice;
 
 protected:
+    void hideEvent(QHideEvent *event) override
+    {
+        releasePenControl();
+        QFrame::hideEvent(event);
+    }
+
     bool nativeEvent(const QByteArray &type, void *message, qintptr *result) override
     {
         if (type == "windows_generic_MSG") {
@@ -124,6 +255,26 @@ protected:
     }
 
 private:
+    QWidget *penControlAt(QPointF point)
+    {
+        auto *child = childAt(point.toPoint());
+        return child && child->isEnabled() && (qobject_cast<QAbstractButton *>(child) || qobject_cast<QComboBox *>(child))
+            ? child : nullptr;
+    }
+
+    void releasePenControl()
+    {
+        if (auto *button = qobject_cast<QAbstractButton *>(pressedControl_.data()))
+            button->setDown(false);
+        pressedControl_.clear();
+        pressedPointer_ = 0;
+        opensMenu_ = false;
+    }
+
+    PenInput &input_;
+    QPointer<QWidget> pressedControl_;
+    quint32 pressedPointer_ = 0;
+    bool opensMenu_ = false;
     std::optional<QPoint> dragOffset_;
 };
 
@@ -175,14 +326,15 @@ public:
         BoardDocument initial;
         initial.pages[0].background = WhiteBoard;
         board_->setDocument(std::move(initial));
-        auto *boardToolbar = new FloatingShelf(this);
+        auto *boardToolbar = new FloatingShelf(input_, this);
         boardToolbar->setWindowTitle(QStringLiteral("白板工具栏"));
         boardToolbar->moveShelf = [this](QPoint point) {
             boardShelfPosition_ = point;
             positionBoardControls();
         };
         boardShelf_ = createShelf(boardToolbar, false);
-        floating_ = std::make_unique<FloatingShelf>();
+        routePenToShelf(*board_, *boardToolbar);
+        floating_ = std::make_unique<FloatingShelf>(input_);
         floating_->setWindowTitle(QStringLiteral("屏幕批注工具栏"));
         floating_->restoreCursor = [this] {
             if (desktopMode_ == InputMode::Pen)
@@ -236,6 +388,7 @@ public:
     {
         releaseDesktop();
         board_->changed = {};
+        board_->penToolbar = {};
         desktopCanvases_.clear();
     }
 
@@ -300,7 +453,7 @@ private:
         frame->setAccessibleName(QStringLiteral("可拖动的工具栏"));
         controls->addWidget(grip);
         const auto control = [frame, controls](const QString &label) {
-            auto *item = new QToolButton(frame);
+            auto *item = new ShelfToolButton(frame);
             item->setText(label);
             item->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
             item->setFocusPolicy(Qt::NoFocus);
@@ -308,7 +461,7 @@ private:
             return item;
         };
         const auto menuFor = [this](QToolButton *button, QToolButton::ToolButtonPopupMode popup) {
-            auto *menu = new QMenu(button);
+            auto *menu = new ShelfMenu(input_, button);
             connect(menu, &QMenu::aboutToShow, this, [this] { canvas().clearPenCursor(); });
             button->setMenu(menu);
             button->setPopupMode(popup);
@@ -382,7 +535,7 @@ private:
             details->addWidget(dot);
             connect(dot, &QPushButton::clicked, this, [this, color] { canvas().setSwatch(color); });
         }
-        shelf.customColor = new QToolButton(frame);
+        shelf.customColor = new ShelfToolButton(frame);
         shelf.customColor->setText(QStringLiteral("自定义色"));
         shelf.customColor->setFocusPolicy(Qt::NoFocus);
         shelf.customColor->setToolTip(QStringLiteral("点击使用已保存的颜色，右侧箭头更改自定义色"));
@@ -446,6 +599,14 @@ private:
 
     BoardCanvas &canvas() const { return onDesktop_ && desktop_ ? *desktop_ : *board_; }
     QWidget *activeWindow() { return onDesktop_ ? static_cast<QWidget *>(desktopShelf_.frame) : this; }
+
+    static void routePenToShelf(BoardCanvas &surface, FloatingShelf &shelf)
+    {
+        surface.penToolbar = [&surface, &shelf](const PenSample &sample, QPointF mapped) {
+            return shelf.penSample(sample, shelf.mapFromGlobal(surface.mapToGlobal(mapped)),
+                shelf.mapFromGlobal(surface.mapToGlobal(sample.local)));
+        };
+    }
 
     void updateControls()
     {
@@ -742,6 +903,7 @@ private:
             surface->sharedPenPosition = [this](const PenSample &sample) {
                 return desktopPenSwitch_.penPosition(sample);
             };
+            routePenToShelf(*surface, *floating_);
         }
         desktop_ = surface.get();
         desktop_->winId();

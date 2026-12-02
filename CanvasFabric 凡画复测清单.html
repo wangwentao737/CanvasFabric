@@ -85,7 +85,7 @@
     <header>
       <h1>凡画 S1 Pro 复测清单</h1>
       <p>满足通过条件后勾选。失败或暂时测不了的项目留空，并在页底记下结果。</p>
-      <p class="path">新版测试程序 <code>dist/long-stroke/CanvasFabric/bin/CanvasFabric.exe</code>。先测轻压、密集笔迹和书写定位。</p>
+      <p class="path">本轮笔输入复测程序 <code>dist/pen-input/CanvasFabric/bin/CanvasFabric.exe</code>。先测侧键橡皮、悬停定位和笔点两处工具控件。</p>
       <div class="status">
         <output id="progress" aria-live="polite"></output>
         <small id="storage-status"></small>
@@ -111,7 +111,7 @@
 
     <fieldset>
       <legend>书写定位和边缘</legend>
-      <p>试轻重变化、快写和抬笔，再把笔移出感应范围，保持鼠标静止后写第二笔。墨迹跟随笔尖标记并能到达底边。打开橡皮菜单时，画布上的旧笔尖标记消失。</p>
+      <p>先用鼠标停在画布一处，再用笔不落笔、匀速悬停扫过接续点，检查指针是否突然变速或跳动。再试轻重变化、快写和抬笔。把笔移出感应范围，保持鼠标静止后写第二笔。检查墨迹跟随笔尖标记、底边可达，并且打开橡皮菜单时旧标记消失。</p>
       <label class="item"><input id="whiteboard-position" type="checkbox"><span><strong>白板 · 笔迹对齐，底边可达</strong><small>若出现偏移，记下落笔、中段或抬笔。</small></span></label>
       <label class="item"><input id="annotation-position" type="checkbox"><span><strong>屏幕批注 · 笔迹对齐，底边可达</strong><small>若出现偏移，记下落笔、中段或抬笔。</small></span></label>
     </fieldset>
@@ -120,11 +120,13 @@
       <legend>手模式、套索和选区</legend>
       <label class="item"><input id="hand-mouse" type="checkbox"><span><strong>屏幕批注 · 手模式可用鼠标写字</strong><small>点「光标」后选「手模式」，直接按住鼠标左键写一笔。再点「光标」，可继续操作桌面。</small></span></label>
       <label class="item"><input id="lasso-copy" type="checkbox"><span><strong>白板 · 用笔操作套索菜单</strong><small>按住框选侧键画凹形套索，确认凹口外的墨迹保持原样。松键后用笔点「复制」，换页粘贴并编辑副本，原页保持原样。</small></span></label>
+      <label class="item"><input id="pen-mode-selection-buttons" type="checkbox"><span><strong>笔模式 · 用笔点击选区菜单</strong><small>白板和屏幕批注分别试一次。用鼠标移动后换笔框选，用笔点击「复制」或「删除」。抬笔完成操作，框外笔迹保持原样。</small></span></label>
       <label class="item"><input id="annotation-selection" type="checkbox"><span><strong>屏幕批注 · 拖动选区后操作原窗口</strong><small>先在编辑器选中文字，再用笔框选、拖动批注。编辑器保留选择和焦点。随后用鼠标拖选文字并键入，批注选区和笔迹应保留。</small></span></label>
     </fieldset>
 
     <fieldset>
       <legend>设备切换和浮动工具栏</legend>
+      <label class="item"><input id="pen-mode-toolbar-buttons" type="checkbox"><span><strong>笔模式 · 用笔点击底部主工具栏</strong><small>白板和屏幕批注分别用笔点画笔、橡皮或框选，并用笔点开菜单后选一项。点击不留下墨迹。</small></span></label>
       <label class="item"><input id="manual-tools" type="checkbox"><span><strong>工具栏可手动切换光标和画笔</strong><small>点光标后操作网页，点画笔后用笔批注。笔尖批注时网页链接保持原状。</small></span></label>
       <label class="item"><input id="automatic-mouse" type="checkbox"><span><strong>屏幕批注 · 自动切换鼠标和笔</strong><small>笔模式开启「自动切换（验收）」。在链接旁写一笔，抬笔后直接点击、滚动，再用笔写。检查两次首笔、首次点击和首次滚动。两种设备从对方停下的位置接续。</small></span></label>
       <label class="item"><input id="toolbar-gap" type="checkbox"><span><strong>从光标与画笔按钮之间的间隙接手</strong><small>写完后分别从间隙开始移动、点击或滚动，确认下方窗口收到操作。</small></span></label>

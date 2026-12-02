@@ -515,6 +515,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
         sample.signalsHeld = canceled ? 0 : held;
         sample.nativePenFlags = it->penFlags;
         sample.nativeButtonChange = info.ButtonChangeType;
+        sample.historical = !last;
 
         state.sample = sample;
         state.contact = contact && !canceled && phase != PenPhase::Up

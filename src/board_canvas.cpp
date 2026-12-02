@@ -885,6 +885,8 @@ void BoardCanvas::onPen(const PenSample &sample)
     if (sample.phase == PenPhase::Cancel) {
         if (sharedPenPosition)
             sharedPenPosition(sample);
+        if (penToolbar)
+            penToolbar(sample, sample.local);
         clearPenCursor();
         if (penButtonPointer_ == sample.pointer) {
             if (penButton_)
@@ -904,6 +906,9 @@ void BoardCanvas::onPen(const PenSample &sample)
         announce();
         return;
     }
+    // Coalesced hover positions lack a raw pressure reading and cannot prove a lift.
+    if (sample.phase == PenPhase::Hover && sample.historical && !sample.rawPressure)
+        return;
     if (QApplication::activePopupWidget() || QApplication::activeModalWidget()) {
         clearPenCursor();
         return;
@@ -931,6 +936,16 @@ void BoardCanvas::onPen(const PenSample &sample)
         if (const auto shared = sharedPenPosition(mappedSample))
             position += (QPointF(*shared) - sample.screenPixels) / devicePixelRatioF();
     }
+    if (penPointer_ == 0 && penButtonPointer_ == 0 && penToolbar && penToolbar(sample, position)) {
+        clearPenCursor();
+        return;
+    }
+    auto *button = selectionButtonAt(position);
+    if (!button && penPointer_ == 0) {
+        button = selectionButtonAt(sample.local);
+        if (button)
+            position = sample.local;
+    }
     const bool pressureChanged = (phase == PenPhase::Down || phase == PenPhase::Move)
         && pressureEffective_ != sample.pressure.has_value();
     if (pressureChanged)
@@ -941,7 +956,6 @@ void BoardCanvas::onPen(const PenSample &sample)
     else
         clearPenCursor();
 
-    auto *button = selectionButtonAt(position);
     if (penButtonPointer_ == sample.pointer) {
         if (penButton_)
             penButton_->setDown(penButton_ == button && sample.phase != PenPhase::Up);

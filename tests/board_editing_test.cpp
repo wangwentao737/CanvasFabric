@@ -12,6 +12,55 @@ namespace canvasfabric {
 
 class BoardEditingTest {
 public:
+    static bool queuedHoverDoesNotEndLightErase(PenInput &pen)
+    {
+        BoardCanvas canvas(pen);
+        canvas.resize(700, 390);
+        BoardDocument initial;
+        auto &page = initial.pages.first();
+        page.size = canvas.size();
+        BoardObject line;
+        line.brush = {4, 4, 1};
+        line.points = {{QPointF(90, 173), {}}, {QPointF(580, 173), {}}};
+        page.objects = {line};
+        canvas.setDocument(initial);
+        canvas.show();
+        QCoreApplication::processEvents();
+
+        PenSample sample;
+        sample.device = 1;
+        sample.deviceKey = QUuid::createUuid().toString();
+        sample.pointer = 25;
+        sample.signalsHeld = Eraser;
+        sample.pressure = 0;
+        sample.local = {225, 173};
+        sample.rawPressure = 0;
+        canvas.onPen(sample);
+        if (canvas.visibleTool() != Tool::PointEraser || canvas.page().objects.size() != 1 || canvas.canUndo())
+            return false;
+
+        sample.rawPressure = 3.0 / 1024;
+        canvas.onPen(sample);
+        sample.historical = true;
+        sample.rawPressure = std::nullopt;
+        sample.local = {540, 173};
+        canvas.onPen(sample);
+        if (canvas.page().objects.size() != 1 || canvas.canUndo())
+            return false;
+
+        sample.historical = false;
+        sample.rawPressure = 3.0 / 1024;
+        sample.local = {300, 173};
+        canvas.onPen(sample);
+        sample.rawPressure = 0;
+        canvas.onPen(sample);
+        const auto &objects = canvas.page().objects;
+        if (objects.size() != 2 || objects.last().points.last().position != line.points.last().position)
+            return false;
+        canvas.undo();
+        return canvas.page().objects.size() == 1 && canvas.page().objects.first().id == line.id && !canvas.canUndo();
+    }
+
     static bool finishesLightEraseAtKeyRelease(PenInput &pen)
     {
         BoardCanvas canvas(pen);
@@ -348,6 +397,7 @@ int main(int argc, char **argv)
     const bool wholeEraserPassed = wholeEraserRemovesOnlyHitObjects(pen);
     const bool grazingPassed = localEraserCutsBriefGrazingContact();
     const bool keyReleasePassed = BoardEditingTest::finishesLightEraseAtKeyRelease(pen);
+    const bool queuedHoverPassed = BoardEditingTest::queuedHoverDoesNotEndLightErase(pen);
     const bool longStrokePassed = longStrokePreviewMatchesCommittedInk(pen);
     const bool committedErasePassed = eraseCacheMatchesReopenedProjectAndPng(pen);
     if (!lassoPassed)
@@ -360,10 +410,12 @@ int main(int argc, char **argv)
         qCritical("Local eraser missed a grazing contact between evenly spaced samples.");
     if (!keyReleasePassed)
         qCritical("Releasing the eraser key during light contact did not preserve the rest of the gesture.");
+    if (!queuedHoverPassed)
+        qCritical("A historical hover without raw pressure ended the active light erase.");
     if (!longStrokePassed)
         qCritical("The translucent long-stroke preview differed from committed, rebuilt or cancelled ink.");
     if (!committedErasePassed)
         qCritical("Cached local erasing differed from reopened or exported ink.");
-    return lassoPassed && eraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && longStrokePassed
-        && committedErasePassed ? 0 : 1;
+    return lassoPassed && eraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
+        && longStrokePassed && committedErasePassed ? 0 : 1;
 }

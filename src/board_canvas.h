@@ -41,6 +41,7 @@ public:
 
     std::function<void()> changed;
     std::function<std::optional<QPoint>(const PenSample &)> sharedPenPosition;
+    std::function<bool(const PenSample &, QPointF)> penToolbar;
     const BoardDocument &document() const;
     const BoardPage &page() const;
     int pageIndex() const;
