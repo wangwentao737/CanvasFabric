@@ -347,9 +347,10 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
 
     const auto &msg = *static_cast<MSG *>(message);
     const auto window = reinterpret_cast<quintptr>(msg.hwnd);
-    const auto target = targets_.value(window);
-    if (!target.surface)
+    auto attached = targets_.find(window);
+    if (attached == targets_.end() || !attached->surface)
         return false;
+    const auto target = *attached;
 
     // Qt's Win32 dispatcher also calls this filter for queued messages without a result slot.
     const auto consume = [result] {
@@ -374,13 +375,28 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
     }
     if (msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST) {
         const bool promoted = isPromotedPenMouse();
-        if (target.diagnostic && (!result || promoted)
+        bool sideKeyRight = false;
+        if (msg.message == WM_RBUTTONDOWN || msg.message == WM_RBUTTONDBLCLK) {
+            const auto now = GetTickCount();
+            sideKeyRight = promoted || std::any_of(pointers_.cbegin(), pointers_.cend(), [window, now](const auto &pen) {
+                return pen.window == window && pen.sample.signalsHeld && now - pen.receivedAt < 100;
+            });
+            attached->suppressRightRelease = sideKeyRight;
+        } else if (msg.message == WM_RBUTTONUP) {
+            // Remember the press even when the pen reports its side key released before the mouse release arrives.
+            sideKeyRight = std::exchange(attached->suppressRightRelease, false);
+        }
+        if (target.diagnostic && (!result || promoted || sideKeyRight)
             && (msg.message == WM_RBUTTONDOWN || msg.message == WM_RBUTTONUP
                 || msg.message == WM_XBUTTONDOWN || msg.message == WM_XBUTTONUP)) {
-            target.diagnostic(QStringLiteral("窗口鼠标消息 0x%1 · %2").arg(msg.message, 0, 16)
-                .arg(promoted ? QStringLiteral("系统标记为由笔合成") : QStringLiteral("未标记为笔")));
+            QString source = QStringLiteral("未标记为笔");
+            if (promoted)
+                source = QStringLiteral("系统标记为由笔合成");
+            else if (sideKeyRight)
+                source = QStringLiteral("已拦截侧键兼容右击");
+            target.diagnostic(QStringLiteral("窗口鼠标消息 0x%1 · %2").arg(msg.message, 0, 16).arg(source));
         }
-        if (promoted)
+        if (promoted || sideKeyRight)
             return consume();
     }
     const bool pointerMessage = msg.message == WM_POINTERDOWN || msg.message == WM_POINTERUP
@@ -442,6 +458,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
         history.push_back(current);
 
     const auto raw = nativeData_->read(current, target.diagnostic);
+    const auto receivedAt = GetTickCount();
     if (target.diagnostic)
         nativeData_->tracePen(msg.message, current, raw, target.diagnostic);
 
@@ -522,6 +539,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
             && (phase == PenPhase::Down || state.contact);
         state.frameId = info.frameId;
         state.performanceCount = info.PerformanceCount;
+        state.receivedAt = receivedAt;
         if (canceled)
             pointers_.remove(id);
         else

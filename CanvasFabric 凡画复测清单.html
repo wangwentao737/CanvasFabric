@@ -85,7 +85,7 @@
     <header>
       <h1>凡画 S1 Pro 复测清单</h1>
       <p>满足通过条件后勾选。失败或暂时测不了的项目留空，并在页底记下结果。</p>
-      <p class="path">本轮笔输入复测程序 <code>dist/pen-input-r2/CanvasFabric/bin/CanvasFabric.exe</code>。先测侧键橡皮、悬停定位和笔点两处工具控件。</p>
+      <p class="path">本轮笔输入复测程序 <code>dist/pen-input-r3/CanvasFabric/bin/CanvasFabric.exe</code>。先测侧键橡皮、悬停定位和笔点两处工具控件。</p>
       <div class="status">
         <output id="progress" aria-live="polite"></output>
         <small id="storage-status"></small>
@@ -97,7 +97,7 @@
       <legend>轻压橡皮</legend>
       <p>先用画笔轻点留一个点，再用同样力度轻点粗线中心和擦过边缘。悬停时笔迹保持原样。抬笔后切口仍在，两端保留，撤销一次能复原。</p>
       <label class="item"><input id="whiteboard-tool-eraser" type="checkbox"><span><strong>白板 · 工具栏「局部擦」</strong><small>检查轻点、擦边和抬笔后的切口。</small></span></label>
-      <label class="item"><input id="whiteboard-side-eraser" type="checkbox"><span><strong>白板 · 按住擦除侧键</strong><small>拖动时只有一个指针。保持轻压先松键，擦除在松键处结束，抬笔后再次落笔才书写。</small></span></label>
+      <label class="item"><input id="whiteboard-side-eraser" type="checkbox"><span><strong>白板 · 按住擦除侧键</strong><small>拖动时只有一个指针，过程中没有右键菜单。保持轻压先松键，擦除在松键处结束，抬笔后再次落笔才书写。用鼠标右击仍可打开白板菜单。</small></span></label>
       <label class="item"><input id="annotation-tool-eraser" type="checkbox"><span><strong>屏幕批注 · 工具栏「局部擦」</strong><small>检查轻点、擦边和抬笔后的切口。</small></span></label>
       <label class="item"><input id="annotation-side-eraser" type="checkbox"><span><strong>屏幕批注 · 按住擦除侧键</strong><small>重复轻压和先松键步骤，检查指针和下一笔。抬笔并松键后，用实际鼠标右击检查原窗口能否接手。</small></span></label>
     </fieldset>

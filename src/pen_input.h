@@ -57,10 +57,13 @@ public:
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
 
 private:
+    friend class PenFilterTest;
+
     struct Target {
         QPointer<QWidget> surface;
         Handler handler;
         DiagnosticHandler diagnostic;
+        bool suppressRightRelease = false;
     };
 
     struct PointerState {
@@ -68,6 +71,7 @@ private:
         PenSample sample;
         std::optional<quint32> frameId;
         quint64 performanceCount = 0;
+        quint32 receivedAt = 0;
         bool contact = false;
     };
 
