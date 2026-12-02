@@ -806,7 +806,8 @@ PenPhase BoardCanvas::eraserPhase(const PenSample &sample, Tool tool)
             lightEraseContact_ = false;
             return PenPhase::Move;
         }
-        if (eraser && sample.phase == PenPhase::Hover && force > EraserReleasePressure)
+        // Releasing the side key changes tools while the same pressure contact is still active.
+        if (sample.phase == PenPhase::Hover && force > EraserReleasePressure)
             return PenPhase::Move;
         lightEraseContact_ = false;
         if (force > EraserReleasePressure)

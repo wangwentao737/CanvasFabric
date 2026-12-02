@@ -8,6 +8,69 @@
 
 #include <initializer_list>
 
+namespace canvasfabric {
+
+class BoardEditingTest {
+public:
+    static bool finishesLightEraseAtKeyRelease(PenInput &pen)
+    {
+        BoardCanvas canvas(pen);
+        canvas.resize(800, 450);
+        BoardDocument initial;
+        auto &page = initial.pages.first();
+        page.size = canvas.size();
+        BoardObject line;
+        line.brush = {4, 4, 1};
+        line.points = {{QPointF(80, 220), {}}, {QPointF(560, 220), {}}};
+        page.objects = {line};
+        canvas.show();
+        QCoreApplication::processEvents();
+
+        PenSample sample;
+        sample.device = 1;
+        sample.deviceKey = QUuid::createUuid().toString();
+        sample.pointer = 25;
+        sample.pressure = 0;
+        const auto send = [&](PenPhase phase, QPointF point, quint32 held, qreal rawPressure) {
+            sample.phase = phase;
+            sample.local = point;
+            sample.signalsHeld = held;
+            sample.rawPressure = rawPressure;
+            canvas.onPen(sample);
+        };
+
+        for (const bool crossesNativeThreshold : {false, true}) {
+            canvas.setDocument(initial);
+            send(PenPhase::Hover, {350, 197}, Eraser, 2.0 / 1024);
+            send(PenPhase::Hover, {350, 225}, 0, 3.0 / 1024);
+            if (canvas.visibleTool() != Tool::Pen || canvas.page().objects.size() != 2)
+                return false;
+
+            if (crossesNativeThreshold) {
+                send(PenPhase::Down, {420, 280}, 0, .08);
+                send(PenPhase::Move, {460, 280}, 0, .1);
+                send(PenPhase::Up, {460, 280}, 0, 0);
+            } else {
+                send(PenPhase::Hover, {420, 280}, 0, 3.0 / 1024);
+                send(PenPhase::Hover, {460, 280}, 0, 0);
+            }
+            if (canvas.page().objects.size() != 2)
+                return false;
+            canvas.undo();
+            if (canvas.page().objects.size() != 1 || canvas.page().objects.first().id != line.id)
+                return false;
+
+            send(PenPhase::Down, {420, 280}, 0, .08);
+            send(PenPhase::Up, {420, 280}, 0, 0);
+            if (canvas.page().objects.size() != 2)
+                return false;
+        }
+        return true;
+    }
+};
+
+} // namespace canvasfabric
+
 namespace {
 
 using namespace canvasfabric;
@@ -224,6 +287,7 @@ int main(int argc, char **argv)
     const bool eraserPassed = localEraserKeepsBothEndsAndUndoesInOneStep(pen);
     const bool wholeEraserPassed = wholeEraserRemovesOnlyHitObjects(pen);
     const bool grazingPassed = localEraserCutsBriefGrazingContact();
+    const bool keyReleasePassed = BoardEditingTest::finishesLightEraseAtKeyRelease(pen);
     const bool committedErasePassed = eraseCacheMatchesReopenedProjectAndPng(pen);
     if (!lassoPassed)
         qCritical("Lasso selection included the surrounding rectangle or failed to select the enclosed ink.");
@@ -233,7 +297,10 @@ int main(int argc, char **argv)
         qCritical("Whole eraser cut a stroke or altered an object outside the swept area.");
     if (!grazingPassed)
         qCritical("Local eraser missed a grazing contact between evenly spaced samples.");
+    if (!keyReleasePassed)
+        qCritical("Releasing the eraser key during light contact did not preserve the rest of the gesture.");
     if (!committedErasePassed)
         qCritical("Cached local erasing differed from reopened or exported ink.");
-    return lassoPassed && eraserPassed && wholeEraserPassed && grazingPassed && committedErasePassed ? 0 : 1;
+    return lassoPassed && eraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed
+        && committedErasePassed ? 0 : 1;
 }

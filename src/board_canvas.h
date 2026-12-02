@@ -89,6 +89,8 @@ protected:
     void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
+    friend class BoardEditingTest;
+
     enum class Source { None, Mouse, Touch, Pen };
     enum class Action { None, Draw, Erase, Select, Move, Scale };
 
