@@ -7,6 +7,9 @@
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -16,6 +19,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QScreen>
 #include <QSettings>
 #include <QShortcut>
@@ -38,6 +42,9 @@ namespace {
 
 constexpr int RestoreCursorHotkey = 11;
 constexpr qreal ToolbarOpacity = 0.91;
+constexpr int PenTraceDurationMs = 30000;
+constexpr qsizetype PenTraceLineLimit = 6000;
+const QString StartPenTrace = QStringLiteral("记录笔输入（30 秒）");
 const QColor WhiteBoard(252, 253, 252);
 const QColor BlackBoard(23, 30, 33);
 const QString ShelfStyle = QStringLiteral(
@@ -296,6 +303,7 @@ struct Shelf {
     QToolButton *select = nullptr;
     QToolButton *customColor = nullptr;
     QAction *automatic = nullptr;
+    QAction *penTrace = nullptr;
     QToolButton *undo = nullptr;
     QToolButton *redo = nullptr;
     QLabel *status = nullptr;
@@ -377,7 +385,12 @@ public:
         connect(new QShortcut(QKeySequence::Open, this), &QShortcut::activated, this, [this] { openProject(); });
         connect(qApp, &QGuiApplication::screenAdded, this, [this] { refreshScreens(); });
         connect(qApp, &QGuiApplication::screenRemoved, this, [this] { refreshScreens(); });
-        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { releaseDesktop(); });
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+            savePenTrace();
+            releaseDesktop();
+        });
+        penTraceTimer_.setSingleShot(true);
+        connect(&penTraceTimer_, &QTimer::timeout, this, [this] { savePenTrace(); });
         board_->changed = [this] { updateControls(); };
         refreshScreens();
         applyBrush();
@@ -386,6 +399,7 @@ public:
 
     ~CanvasFabricWindow() override
     {
+        input_.setDiagnosticHandler({});
         releaseDesktop();
         board_->changed = {};
         board_->penToolbar = {};
@@ -419,6 +433,7 @@ protected:
             event->ignore();
             return;
         }
+        savePenTrace();
         releaseDesktop();
         boardShelf_.frame->hide();
         event->accept();
@@ -576,6 +591,7 @@ private:
             showPenSettings(input_, activeWindow(), [this] { applyBrush(); });
             canvas().resetPenState();
         });
+        shelf.penTrace = settings->addAction(StartPenTrace, this, [this] { togglePenTrace(); });
         if (desktop) {
             auto *exit = control(QStringLiteral("退出"));
             connect(exit, &QToolButton::clicked, this, [this] { close(); });
@@ -599,6 +615,44 @@ private:
 
     BoardCanvas &canvas() const { return onDesktop_ && desktop_ ? *desktop_ : *board_; }
     QWidget *activeWindow() { return onDesktop_ ? static_cast<QWidget *>(desktopShelf_.frame) : this; }
+
+    void togglePenTrace()
+    {
+        if (input_.diagnosticsEnabled()) {
+            savePenTrace();
+            return;
+        }
+        penTraceLines_ = {QStringLiteral("CanvasFabric 笔输入记录 · %1")
+                              .arg(QDateTime::currentDateTime().toString(Qt::ISODateWithMs))};
+        penTraceClock_.start();
+        input_.setDiagnosticHandler([this](const QString &line) {
+            if (penTraceLines_.size() < PenTraceLineLimit)
+                penTraceLines_.append(QStringLiteral("%1 ms  %2").arg(penTraceClock_.elapsed()).arg(line));
+        });
+        boardShelf_.penTrace->setText(QStringLiteral("结束记录并保存笔输入"));
+        desktopShelf_.penTrace->setText(boardShelf_.penTrace->text());
+        penTraceTimer_.start(PenTraceDurationMs);
+    }
+
+    void savePenTrace()
+    {
+        if (!input_.diagnosticsEnabled())
+            return;
+        penTraceTimer_.stop();
+        input_.setDiagnosticHandler({});
+        boardShelf_.penTrace->setText(StartPenTrace);
+        desktopShelf_.penTrace->setText(StartPenTrace);
+        if (penTraceLines_.size() == PenTraceLineLimit)
+            penTraceLines_.append(QStringLiteral("已达到记录上限。"));
+        const auto stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
+        const auto path = QDir(QCoreApplication::applicationDirPath())
+            .filePath(QStringLiteral("CanvasFabric-笔输入-%1.txt").arg(stamp));
+        QSaveFile file(path);
+        const auto traceBytes = QByteArray("\xef\xbb\xbf") + penTraceLines_.join(QLatin1Char('\n')).toUtf8() + '\n';
+        if (!file.open(QIODevice::WriteOnly) || file.write(traceBytes) != traceBytes.size() || !file.commit())
+            QMessageBox::warning(activeWindow(), QStringLiteral("笔输入记录保存失败"), file.errorString());
+        penTraceLines_.clear();
+    }
 
     static void routePenToShelf(BoardCanvas &surface, FloatingShelf &shelf)
     {
@@ -1006,6 +1060,9 @@ private:
 
     PenInput &input_;
     DesktopPenSwitch desktopPenSwitch_;
+    QTimer penTraceTimer_;
+    QElapsedTimer penTraceClock_;
+    QStringList penTraceLines_;
     BoardCanvas *board_ = nullptr;
     BoardCanvas *desktop_ = nullptr;
     std::map<QString, std::unique_ptr<BoardCanvas>> desktopCanvases_;

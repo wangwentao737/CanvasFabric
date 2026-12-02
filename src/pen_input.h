@@ -54,6 +54,9 @@ public:
 
     void attach(QWidget &surface, Handler handler, DiagnosticHandler diagnostic = {}, bool drawOwnCursor = false);
     void detach(QWidget &surface);
+    void setDiagnosticHandler(DiagnosticHandler handler);
+    bool diagnosticsEnabled() const { return bool(diagnostic_); }
+    void recordCanvasDiagnostic(const QString &line) const;
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
 
 private:
@@ -79,6 +82,7 @@ private:
 
     struct NativePointerData;
     std::unique_ptr<NativePointerData> nativeData_;
+    DiagnosticHandler diagnostic_;
     QHash<quintptr, Target> targets_;
     QHash<quint32, PointerState> pointers_;
     QHash<quintptr, std::pair<QString, QString>> devices_;

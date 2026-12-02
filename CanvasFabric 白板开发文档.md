@@ -162,6 +162,8 @@ Windows 输入适配层把驱动报告转换为统一的落笔、移动、抬笔
 
 本轮笔输入复测版位于 dist/pen-input-r3，程序入口为 dist/pen-input-r3/CanvasFabric/bin/CanvasFabric.exe。先前的复测包仍在各自目录。记录结果时请注明所用 EXE 目录。
 
+带限时记录的诊断版位于 dist/pen-trace，入口为 dist/pen-trace/CanvasFabric/bin/CanvasFabric.exe。它与笔输入复测版分目录，便于对照记录前后的表现。
+
 在项目根目录运行以下 PowerShell 命令。CMAKE_PREFIX_PATH 指向已经准备在项目内的 Qt SDK。
 
 ~~~powershell
@@ -235,7 +237,9 @@ cpack --config build/CPackConfig.cmake -C Release -B "$PWD/dist"
 
 ### 待实机确认
 
-输入采样使用与白板同目录的 CanvasFabricInputProbe.exe。用户已确认同样力度在独立白板能用画笔留点，但两种橡皮入口都曾擦不动。日志回放验证了画布能处理最低压力下已送达的接触样本，实际失败的输入序列仍有待确认。
+需要定位主程序中的侧键或悬停异常时，在诊断版选择「设置 → 记录笔输入（30 秒）」，再复现动作。30 秒后自动停止并保存，也可以选择「结束记录并保存笔输入」提前保存。日志写在本次运行的 EXE 同目录，文件名以 CanvasFabric-笔输入- 开头。日志包含应用收到的原生笔状态、原始压力、侧键、画布坐标、笔尖标记和系统光标状态。 [Windows 光标状态](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcursorinfo)
+
+要单独检查 Windows 交给程序的原始输入，仍可使用同目录的 CanvasFabricInputProbe.exe。凡画早期日志回放确认画布能处理已经到达的最低压力接触。用户报告的侧键轻压失败、卡顿和双指针还需要对应的主程序记录。
 
 | 当前问题 | 实机核对项 |
 | --- | --- |

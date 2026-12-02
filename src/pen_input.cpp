@@ -289,6 +289,26 @@ PenInput::~PenInput()
     QCoreApplication::instance()->removeNativeEventFilter(this);
 }
 
+void PenInput::setDiagnosticHandler(DiagnosticHandler handler)
+{
+    diagnostic_ = std::move(handler);
+    nativeData_->clearFrames();
+}
+
+void PenInput::recordCanvasDiagnostic(const QString &line) const
+{
+    if (!diagnostic_)
+        return;
+    CURSORINFO cursor{};
+    cursor.cbSize = sizeof(cursor);
+    if (GetCursorInfo(&cursor)) {
+        diagnostic_(line + QStringLiteral(" · 系统光标屏幕坐标 (%1, %2) · 状态 0x%3")
+                                .arg(cursor.ptScreenPos.x).arg(cursor.ptScreenPos.y).arg(cursor.flags, 0, 16));
+    } else {
+        diagnostic_(line + QStringLiteral(" · 系统光标不可查询"));
+    }
+}
+
 void PenInput::attach(QWidget &surface, Handler handler, DiagnosticHandler diagnostic, bool drawOwnCursor)
 {
     detach(surface);
@@ -351,6 +371,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
     if (attached == targets_.end() || !attached->surface)
         return false;
     const auto target = *attached;
+    const auto report = target.diagnostic ? target.diagnostic : diagnostic_;
 
     // Qt's Win32 dispatcher also calls this filter for queued messages without a result slot.
     const auto consume = [result] {
@@ -386,7 +407,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
             // Remember the press even when the pen reports its side key released before the mouse release arrives.
             sideKeyRight = std::exchange(attached->suppressRightRelease, false);
         }
-        if (target.diagnostic && (!result || promoted || sideKeyRight)
+        if (report && (!result || promoted || sideKeyRight)
             && (msg.message == WM_RBUTTONDOWN || msg.message == WM_RBUTTONUP
                 || msg.message == WM_XBUTTONDOWN || msg.message == WM_XBUTTONUP)) {
             QString source = QStringLiteral("未标记为笔");
@@ -394,7 +415,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
                 source = QStringLiteral("系统标记为由笔合成");
             else if (sideKeyRight)
                 source = QStringLiteral("已拦截侧键兼容右击");
-            target.diagnostic(QStringLiteral("窗口鼠标消息 0x%1 · %2").arg(msg.message, 0, 16).arg(source));
+            report(QStringLiteral("窗口鼠标消息 0x%1 · %2").arg(msg.message, 0, 16).arg(source));
         }
         if (promoted || sideKeyRight)
             return consume();
@@ -411,9 +432,9 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
         const bool capturedContact = msg.message == WM_POINTERLEAVE && state.contact;
         if (state.window != window || capturedContact)
             return false;
-        if (target.diagnostic) {
+        if (report) {
             nativeData_->traceFrames.remove(id);
-            target.diagnostic(QStringLiteral("笔#%1 %2").arg(id).arg(pointerMessageName(msg.message)));
+            report(QStringLiteral("笔#%1 %2").arg(id).arg(pointerMessageName(msg.message)));
         }
         pointers_.remove(id);
         state.sample.phase = PenPhase::Cancel;
@@ -428,8 +449,8 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
 
     POINTER_PEN_INFO current{};
     if (!GetPointerPenInfo(id, &current)) {
-        if (target.diagnostic)
-            target.diagnostic(QStringLiteral("笔#%1 %2 · GetPointerPenInfo 失败（%3）")
+        if (report)
+            report(QStringLiteral("笔#%1 %2 · GetPointerPenInfo 失败（%3）")
                 .arg(id).arg(pointerMessageName(msg.message)).arg(GetLastError()));
         if (state.window == window) {
             nativeData_->traceFrames.remove(id);
@@ -457,10 +478,10 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
     if (history.empty())
         history.push_back(current);
 
-    const auto raw = nativeData_->read(current, target.diagnostic);
+    const auto raw = nativeData_->read(current, report);
     const auto receivedAt = GetTickCount();
-    if (target.diagnostic)
-        nativeData_->tracePen(msg.message, current, raw, target.diagnostic);
+    if (report)
+        nativeData_->tracePen(msg.message, current, raw, report);
 
     for (auto it = history.rbegin(); it != history.rend(); ++it) {
         const auto &info = it->pointerInfo;

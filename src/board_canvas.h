@@ -133,7 +133,16 @@ private:
         qreal distance = 0;
     };
 
+    struct PenTraceFrame {
+        quint32 pointer;
+        quint32 timeMs;
+        quint32 signalsHeld;
+        PenPhase phase;
+        Tool tool;
+    };
+
     void onPen(const PenSample &sample);
+    void tracePenRoute(const PenSample &sample, PenPhase phase, QPointF position, Tool tool, QStringView route);
     PenPhase eraserPhase(const PenSample &sample, Tool tool);
     QPushButton *selectionButtonAt(QPointF local) const;
     void setPenCursor(QPointF position, Tool tool);
@@ -186,6 +195,7 @@ private:
     quint32 penPointer_ = 0;
     bool lightEraseContact_ = false;
     std::optional<quint32> lightEraseAwaitingRelease_;
+    std::optional<PenTraceFrame> lastPenTrace_;
     bool suppressPenUntilUp_ = false;
     bool desktop_ = false;
     bool desktopCapture_ = false;

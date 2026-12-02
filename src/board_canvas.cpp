@@ -63,6 +63,18 @@ qreal magnitude(QPointF point)
     return std::hypot(point.x(), point.y());
 }
 
+QStringView penPhaseText(PenPhase phase)
+{
+    switch (phase) {
+    case PenPhase::Hover: return u"悬停";
+    case PenPhase::Down: return u"开始";
+    case PenPhase::Move: return u"移动";
+    case PenPhase::Up: return u"结束";
+    case PenPhase::Cancel: return u"取消";
+    }
+    return {};
+}
+
 QTransform selectionTransform(qreal scale, QPointF anchor, QPointF move)
 {
     return QTransform::fromTranslate(anchor.x() + move.x(), anchor.y() + move.y())
@@ -880,6 +892,28 @@ PenPhase BoardCanvas::eraserPhase(const PenSample &sample, Tool tool)
     return sample.phase;
 }
 
+void BoardCanvas::tracePenRoute(const PenSample &sample, PenPhase phase, QPointF position, Tool tool, QStringView route)
+{
+    if (!input_.diagnosticsEnabled() || sample.historical)
+        return;
+    if (lastPenTrace_ && phase != PenPhase::Cancel && lastPenTrace_->pointer == sample.pointer
+        && lastPenTrace_->phase == phase && lastPenTrace_->tool == tool && lastPenTrace_->signalsHeld == sample.signalsHeld
+        && sample.timeMs - lastPenTrace_->timeMs < 25)
+        return;
+    lastPenTrace_ = PenTraceFrame{sample.pointer, sample.timeMs, sample.signalsHeld, phase, tool};
+    const auto pressure = [](std::optional<qreal> value) {
+        return value ? QString::number(*value, 'f', 5) : QStringLiteral("无");
+    };
+    input_.recordCanvasDiagnostic(QStringLiteral("%1 · %2 · 笔#%3 · %4→%5 · %6 · 侧键 %7"
+        " · 压力 %8／原始归一化 %9 · 输入屏幕像素 (%10, %11) · 映射画布坐标 (%12, %13)"
+        " · 笔尖标记 %14 · 画布隐藏系统光标 %15 · 擦除手势 %16")
+        .arg(desktop_ ? QStringLiteral("屏幕批注") : QStringLiteral("独立白板"), route)
+        .arg(sample.pointer).arg(penPhaseText(sample.phase), penPhaseText(phase)).arg(toolName(tool))
+        .arg(penSignalList(sample.signalsHeld)).arg(pressure(sample.pressure), pressure(sample.rawPressure))
+        .arg(sample.screenPixels.x()).arg(sample.screenPixels.y()).arg(position.x()).arg(position.y())
+        .arg(penCursor_.has_value()).arg(cursor().shape() == Qt::BlankCursor).arg(gesture_.action == Action::Erase));
+}
+
 void BoardCanvas::onPen(const PenSample &sample)
 {
     if (sample.phase == PenPhase::Cancel) {
@@ -903,6 +937,7 @@ void BoardCanvas::onPen(const PenSample &sample)
         }
         if (lightEraseAwaitingRelease_ == sample.pointer)
             lightEraseAwaitingRelease_.reset();
+        tracePenRoute(sample, PenPhase::Cancel, sample.local, visibleTool(), u"画布");
         announce();
         return;
     }
@@ -938,6 +973,7 @@ void BoardCanvas::onPen(const PenSample &sample)
     }
     if (penPointer_ == 0 && penButtonPointer_ == 0 && penToolbar && penToolbar(sample, position)) {
         clearPenCursor();
+        tracePenRoute(sample, phase, position, currentTool, u"底部工具栏");
         return;
     }
     auto *button = selectionButtonAt(position);
@@ -969,12 +1005,14 @@ void BoardCanvas::onPen(const PenSample &sample)
                 });
             }
         }
+        tracePenRoute(sample, phase, position, currentTool, u"选区菜单");
         return;
     }
     if (sample.phase == PenPhase::Down && penPointer_ == 0 && button) {
         penButton_ = button;
         penButtonPointer_ = sample.pointer;
         button->setDown(true);
+        tracePenRoute(sample, phase, position, currentTool, u"选区菜单");
         return;
     }
     if (phase == PenPhase::Down && sample.phase == PenPhase::Hover && button)
@@ -1010,6 +1048,7 @@ void BoardCanvas::onPen(const PenSample &sample)
     }
     if ((priorTool != visibleTool() || pressureChanged) && changed)
         changed();
+    tracePenRoute(sample, phase, position, currentTool, u"画布");
 }
 
 QPushButton *BoardCanvas::selectionButtonAt(QPointF local) const
