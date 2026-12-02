@@ -85,6 +85,32 @@ bool localEraserKeepsBothEndsAndUndoesInOneStep(PenInput &pen)
         && restored.first().outline() == original.outline();
 }
 
+bool wholeEraserRemovesOnlyHitObjects(PenInput &pen)
+{
+    BoardCanvas canvas(pen);
+    canvas.resize(800, 450);
+    canvas.show();
+    QCoreApplication::processEvents();
+
+    drag(canvas, QPoint(100, 155), {{180, 155}, {300, 155}}, QPoint(440, 155));
+    drag(canvas, QPoint(110, 250), {{185, 240}}, QPoint(430, 240));
+    const auto before = canvas.page().objects;
+    if (before.size() != 2)
+        return false;
+
+    canvas.setTool(Tool::WholeEraser);
+    drag(canvas, QPoint(255, 115), {{255, 148}, {255, 170}}, QPoint(255, 190));
+    const auto &remaining = canvas.page().objects;
+    if (remaining.size() != 1 || remaining.first().id != before.last().id
+        || remaining.first().outline() != before.last().outline())
+        return false;
+    canvas.undo();
+    const auto &restored = canvas.page().objects;
+    return restored.size() == 2 && restored.first().id == before.first().id
+        && restored.first().outline() == before.first().outline()
+        && restored.last().id == before.last().id;
+}
+
 bool eraseCacheMatchesReopenedProjectAndPng(PenInput &pen)
 {
     BoardCanvas canvas(pen);
@@ -157,12 +183,15 @@ int main(int argc, char **argv)
     PenInput pen;
     const bool lassoPassed = lassoExcludesInkOutsideItsOutline(pen);
     const bool eraserPassed = localEraserKeepsBothEndsAndUndoesInOneStep(pen);
+    const bool wholeEraserPassed = wholeEraserRemovesOnlyHitObjects(pen);
     const bool committedErasePassed = eraseCacheMatchesReopenedProjectAndPng(pen);
     if (!lassoPassed)
         qCritical("Lasso selection included the surrounding rectangle or failed to select the enclosed ink.");
     if (!eraserPassed)
         qCritical("Local eraser removed untouched ink or could not restore the stroke in one undo.");
+    if (!wholeEraserPassed)
+        qCritical("Whole eraser cut a stroke or altered an object outside the swept area.");
     if (!committedErasePassed)
         qCritical("Cached local erasing differed from reopened or exported ink.");
-    return lassoPassed && eraserPassed && committedErasePassed ? 0 : 1;
+    return lassoPassed && eraserPassed && wholeEraserPassed && committedErasePassed ? 0 : 1;
 }
