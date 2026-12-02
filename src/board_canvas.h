@@ -51,6 +51,7 @@ public:
     bool hasSelection() const;
     qreal zoomPercent() const;
     QString pressureStatus() const;
+    Tool selectedTool() const { return tool_; }
     Tool visibleTool() const;
 
     void setDocument(BoardDocument document);

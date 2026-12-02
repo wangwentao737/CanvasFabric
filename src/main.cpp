@@ -4,6 +4,7 @@
 #include "pen_settings.h"
 
 #include <QApplication>
+#include <QActionGroup>
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
@@ -13,18 +14,20 @@
 #include <QFileDialog>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScreen>
 #include <QSettings>
 #include <QShortcut>
 #include <QSignalBlocker>
-#include <QStyleOptionToolButton>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -56,23 +59,36 @@ const QString ShelfStyle = QStringLiteral(
     "QToolButton:disabled, QPushButton:disabled { color: #a5b5b7; background: #293e44; }"
     "QToolButton::menu-indicator { image: none; }");
 
-class ShelfToolButton final : public QToolButton {
-public:
-    using QToolButton::QToolButton;
+enum class ToolGroup { Draw, Erase, Select, Cursor };
 
-    bool opensMenuAt(QPointF point) const
-    {
-        if (!menu())
-            return false;
-        if (popupMode() == QToolButton::InstantPopup)
-            return true;
-        QStyleOptionToolButton option;
-        initStyleOption(&option);
-        return popupMode() == QToolButton::MenuButtonPopup
-            && style()->subControlRect(QStyle::CC_ToolButton, &option, QStyle::SC_ToolButtonMenu, this)
-                   .contains(point.toPoint());
+ToolGroup toolGroup(Tool tool)
+{
+    switch (tool) {
+    case Tool::Pen:
+    case Tool::Line:
+    case Tool::Rectangle:
+    case Tool::Ellipse: return ToolGroup::Draw;
+    case Tool::WholeEraser:
+    case Tool::PointEraser: return ToolGroup::Erase;
+    case Tool::RectangleSelection:
+    case Tool::Lasso: return ToolGroup::Select;
+    case Tool::Cursor: return ToolGroup::Cursor;
     }
-};
+    return ToolGroup::Cursor;
+}
+
+QIcon swatchIcon(const QColor &color)
+{
+    QPixmap swatch(18, 18);
+    swatch.fill(Qt::transparent);
+    QPainter painter(&swatch);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QColor(90, 107, 107));
+    painter.setBrush(color);
+    painter.drawEllipse(QRectF(2, 2, 14, 14));
+    painter.end();
+    return QIcon(swatch);
+}
 
 class ShelfMenu final : public QMenu {
 public:
@@ -153,23 +169,21 @@ public:
             return false;
 
         auto *control = penControlAt(point);
-        if (!control && physical) {
-            point = *physical;
-            control = penControlAt(point);
-        }
+        if (!control && physical)
+            control = penControlAt(*physical);
         if (pressedPointer_ == sample.pointer) {
             if (auto *button = qobject_cast<QAbstractButton *>(pressedControl_.data()))
                 button->setDown(button == control && sample.phase != PenPhase::Up);
             if (sample.phase == PenPhase::Up) {
                 const auto pressed = pressedControl_;
-                const bool openMenu = opensMenu_;
                 releasePenControl();
                 if (pressed && pressed == control) {
-                    QTimer::singleShot(0, this, [pressed, openMenu] {
+                    QTimer::singleShot(0, this, [pressed] {
                         if (!pressed || !pressed->isVisible() || !pressed->isEnabled())
                             return;
-                        if (openMenu)
-                            qobject_cast<QToolButton *>(pressed.data())->showMenu();
+                        auto *tool = qobject_cast<QToolButton *>(pressed.data());
+                        if (tool && tool->menu() && tool->popupMode() == QToolButton::InstantPopup)
+                            tool->showMenu();
                         else if (auto *button = qobject_cast<QAbstractButton *>(pressed.data()))
                             button->click();
                         else if (auto *combo = qobject_cast<QComboBox *>(pressed.data()))
@@ -182,8 +196,6 @@ public:
         if (control && !pressedPointer_ && sample.phase == PenPhase::Down) {
             pressedControl_ = control;
             pressedPointer_ = sample.pointer;
-            if (auto *tool = dynamic_cast<ShelfToolButton *>(control))
-                opensMenu_ = tool->opensMenuAt(tool->mapFrom(this, point));
             if (auto *button = qobject_cast<QAbstractButton *>(control))
                 button->setDown(true);
         }
@@ -275,13 +287,11 @@ private:
             button->setDown(false);
         pressedControl_.clear();
         pressedPointer_ = 0;
-        opensMenu_ = false;
     }
 
     PenInput &input_;
     QPointer<QWidget> pressedControl_;
     quint32 pressedPointer_ = 0;
-    bool opensMenu_ = false;
     std::optional<QPoint> dragOffset_;
 };
 
@@ -301,7 +311,7 @@ struct Shelf {
     QToolButton *cursor = nullptr;
     QToolButton *erase = nullptr;
     QToolButton *select = nullptr;
-    QToolButton *customColor = nullptr;
+    QAction *customColor = nullptr;
     QAction *automatic = nullptr;
     QAction *penTrace = nullptr;
     QToolButton *undo = nullptr;
@@ -467,19 +477,27 @@ private:
         grip->setStyleSheet(QStringLiteral("QLabel { color: #c6dcdf; font-size: 18px; }"));
         frame->setAccessibleName(QStringLiteral("可拖动的工具栏"));
         controls->addWidget(grip);
-        const auto control = [frame, controls](const QString &label) {
-            auto *item = new ShelfToolButton(frame);
+        const auto makeButton = [frame](const QString &label) {
+            auto *item = new QToolButton(frame);
             item->setText(label);
             item->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
             item->setFocusPolicy(Qt::NoFocus);
+            return item;
+        };
+        const auto control = [controls, &makeButton](const QString &label) {
+            auto *item = makeButton(label);
             controls->addWidget(item);
             return item;
         };
-        const auto menuFor = [this](QToolButton *button, QToolButton::ToolButtonPopupMode popup) {
+        const auto createMenu = [this](QToolButton *button) {
             auto *menu = new ShelfMenu(input_, button);
             connect(menu, &QMenu::aboutToShow, this, [this] { canvas().clearPenCursor(); });
+            return menu;
+        };
+        const auto instantMenu = [&createMenu](QToolButton *button) {
+            auto *menu = createMenu(button);
             button->setMenu(menu);
-            button->setPopupMode(popup);
+            button->setPopupMode(QToolButton::InstantPopup);
             return menu;
         };
         auto *scene = control(desktop ? QStringLiteral("返回白板") : QStringLiteral("屏幕批注"));
@@ -495,7 +513,7 @@ private:
             });
         }
         shelf.mode = control(QStringLiteral("手模式 ▾"));
-        auto *modes = menuFor(shelf.mode, QToolButton::InstantPopup);
+        auto *modes = instantMenu(shelf.mode);
         modes->addAction(QStringLiteral("手模式"), this, [this] { chooseMode(InputMode::Hand); });
         modes->addAction(QStringLiteral("笔模式"), this, [this] { chooseMode(InputMode::Pen); });
         if (desktop) {
@@ -509,11 +527,32 @@ private:
                 updateControls();
             });
         }
-        const auto toolMenu = [&](QToolButton *button, std::initializer_list<Tool> tools,
-                                  QToolButton::ToolButtonPopupMode popup = QToolButton::InstantPopup) {
-            auto *menu = menuFor(button, popup);
-            for (const auto tool : tools)
-                menu->addAction(toolName(tool), this, [this, tool] { chooseTool(tool); });
+        const auto toolMenu = [&](QToolButton *button, ToolGroup group, std::initializer_list<Tool> tools) {
+            auto *menu = createMenu(button);
+            button->setCheckable(true);
+            auto *variants = new QActionGroup(menu);
+            for (const auto tool : tools) {
+                auto *action = menu->addAction(toolName(tool), this, [this, tool] { chooseTool(tool); });
+                action->setCheckable(true);
+                action->setData(static_cast<int>(tool));
+                variants->addAction(action);
+            }
+            connect(button, &QToolButton::clicked, this, [this, button, menu, group] {
+                if (toolGroup(canvas().selectedTool()) != group) {
+                    chooseTool(rememberedTool(group));
+                    return;
+                }
+                button->setChecked(true);
+                const auto above = button->mapToGlobal(QPoint(0, -menu->sizeHint().height() - 6));
+                const auto *currentScreen = button->screen();
+                menu->popup(currentScreen && above.y() < currentScreen->availableGeometry().top()
+                    ? button->mapToGlobal(QPoint(0, button->height() + 6)) : above);
+            });
+            connect(menu, &QMenu::aboutToShow, this, [this, variants] {
+                const auto selected = static_cast<int>(canvas().selectedTool());
+                for (auto *action : variants->actions())
+                    action->setChecked(action->data().toInt() == selected);
+            });
             return menu;
         };
         if (desktop) {
@@ -521,48 +560,36 @@ private:
             shelf.cursor->setCheckable(true);
             connect(shelf.cursor, &QToolButton::clicked, this, [this] { chooseTool(Tool::Cursor); });
         }
-        shelf.draw = control(desktop ? QStringLiteral("✎ 画笔") : QStringLiteral("画笔 ▾"));
-        auto *draw = toolMenu(shelf.draw, {Tool::Pen, Tool::Line, Tool::Rectangle, Tool::Ellipse},
-                              desktop ? QToolButton::MenuButtonPopup : QToolButton::InstantPopup);
-        if (desktop) {
-            shelf.draw->setCheckable(true);
-            shelf.draw->setToolTip(QStringLiteral("点击画笔开始批注。右侧小箭头打开画笔与图形设置。"));
-            connect(shelf.draw, &QToolButton::clicked, this, [this] { chooseTool(Tool::Pen); });
-        }
+        shelf.draw = control(QStringLiteral("画笔 ▾"));
+        auto *draw = toolMenu(shelf.draw, ToolGroup::Draw, {Tool::Pen, Tool::Line, Tool::Rectangle, Tool::Ellipse});
         draw->addSeparator();
         draw->addAction(QStringLiteral("画笔粗细…"), this, [this] { brushDialog(false); });
         shelf.erase = control(QStringLiteral("橡皮 ▾"));
-        auto *erase = toolMenu(shelf.erase, {Tool::WholeEraser, Tool::PointEraser});
+        auto *erase = toolMenu(shelf.erase, ToolGroup::Erase, {Tool::WholeEraser, Tool::PointEraser});
         erase->addSeparator();
-        erase->addAction(QStringLiteral("擦除范围…"), this, [this] { brushDialog(true); });
+        auto *range = erase->addAction(QStringLiteral("擦除范围…"), this, [this] { brushDialog(true); });
+        connect(erase, &QMenu::aboutToShow, range, [this, range] {
+            range->setText(QStringLiteral("擦除范围（%1 px）…").arg(eraserRadius_));
+        });
         shelf.select = control(QStringLiteral("框选 ▾"));
-        toolMenu(shelf.select, {Tool::RectangleSelection, Tool::Lasso});
-        const std::array<QColor, 8> palette{QColor(35, 48, 62), QColor(249, 250, 251), QColor(222, 36, 59),
-            QColor(19, 106, 195), QColor(0, 142, 100), QColor(242, 167, 38), QColor(147, 82, 201), QColor(233, 104, 48)};
-        for (const auto &color : palette) {
-            auto *dot = new QPushButton(frame);
-            dot->setToolTip(color.name());
-            dot->setAccessibleName(QStringLiteral("颜色 %1").arg(color.name()));
-            dot->setFocusPolicy(Qt::NoFocus);
-            dot->setFixedSize(20, 20);
-            dot->setStyleSheet(QStringLiteral("QPushButton { background: %1; border: 1px solid #a7bab9; border-radius: 10px; padding: 0; }"
-                                              "QPushButton:hover { border: 2px solid #fcffff; }").arg(color.name()));
-            details->addWidget(dot);
-            connect(dot, &QPushButton::clicked, this, [this, color] { canvas().setSwatch(color); });
-        }
-        shelf.customColor = new ShelfToolButton(frame);
-        shelf.customColor->setText(QStringLiteral("自定义色"));
-        shelf.customColor->setFocusPolicy(Qt::NoFocus);
-        shelf.customColor->setToolTip(QStringLiteral("点击使用已保存的颜色，右侧箭头更改自定义色"));
-        details->addWidget(shelf.customColor);
-        auto *customColors = menuFor(shelf.customColor, QToolButton::MenuButtonPopup);
-        customColors->addAction(QStringLiteral("更改自定义色…"), this, [this] { chooseCustomColor(); });
-        connect(shelf.customColor, &QToolButton::clicked, this, [this] { canvas().setSwatch(customColor_); });
+        toolMenu(shelf.select, ToolGroup::Select, {Tool::RectangleSelection, Tool::Lasso});
+        draw->addSection(QStringLiteral("常用色"));
+        const std::array<std::pair<QColor, QString>, 8> palette{{
+            {QColor(35, 48, 62), QStringLiteral("深灰")}, {QColor(249, 250, 251), QStringLiteral("白色")},
+            {QColor(222, 36, 59), QStringLiteral("红色")}, {QColor(19, 106, 195), QStringLiteral("蓝色")},
+            {QColor(0, 142, 100), QStringLiteral("绿色")}, {QColor(242, 167, 38), QStringLiteral("黄色")},
+            {QColor(147, 82, 201), QStringLiteral("紫色")}, {QColor(233, 104, 48), QStringLiteral("橙色")}
+        }};
+        for (const auto &[color, name] : palette)
+            draw->addAction(swatchIcon(color), name, this, [this, color] { canvas().setSwatch(color); });
+        draw->addSeparator();
+        shelf.customColor = draw->addAction(QStringLiteral("使用自定义色"), this, [this] { canvas().setSwatch(customColor_); });
+        draw->addAction(QStringLiteral("更改自定义色…"), this, [this] { chooseCustomColor(); });
         shelf.undo = control(QStringLiteral("撤销"));
         shelf.redo = control(QStringLiteral("重做"));
         connect(shelf.undo, &QToolButton::clicked, this, [this] { canvas().undo(); });
         connect(shelf.redo, &QToolButton::clicked, this, [this] { canvas().redo(); });
-        auto *files = menuFor(control(QStringLiteral("文件 ▾")), QToolButton::InstantPopup);
+        auto *files = instantMenu(control(QStringLiteral("文件 ▾")));
         if (!desktop) {
             files->addAction(QStringLiteral("打开工程…"), this, [this] { openProject(); });
             files->addAction(QStringLiteral("保存工程"), this, [this] { saveProject(); });
@@ -573,11 +600,9 @@ private:
         files->addAction(QStringLiteral("导出单页 PDF…"), this, [this] { QTimer::singleShot(0, this, [this] { exportPdf(); }); });
         files->addSeparator();
         files->addAction(QStringLiteral("清页"), this, [this] { canvas().clearPage(); });
-        if (!desktop) {
+        if (!desktop)
             files->addAction(QStringLiteral("删除当前板页"), this, [this] { board_->deletePage(); });
-            files->addAction(QStringLiteral("退出"), this, [this] { close(); });
-        }
-        auto *settings = menuFor(control(QStringLiteral("设置 ▾")), QToolButton::InstantPopup);
+        auto *settings = instantMenu(control(QStringLiteral("设置 ▾")));
         settings->addAction(QStringLiteral("画笔粗细…"), this, [this] { brushDialog(false); });
         if (!desktop) {
             settings->addAction(QStringLiteral("白板"), this, [this] { board_->setBackground(WhiteBoard); });
@@ -592,10 +617,6 @@ private:
             canvas().resetPenState();
         });
         shelf.penTrace = settings->addAction(StartPenTrace, this, [this] { togglePenTrace(); });
-        if (desktop) {
-            auto *exit = control(QStringLiteral("退出"));
-            connect(exit, &QToolButton::clicked, this, [this] { close(); });
-        }
         shelf.status = new QLabel(frame);
         shelf.status->setWordWrap(!desktop);
         shelf.status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -610,6 +631,9 @@ private:
         }
         details->addStretch();
         details->addWidget(shelf.status);
+        auto *exit = makeButton(QStringLiteral("退出"));
+        details->addWidget(exit);
+        connect(exit, &QToolButton::clicked, this, [this] { close(); });
         return shelf;
     }
 
@@ -671,17 +695,22 @@ private:
                                 ? QStringLiteral("手模式 ▾") : QStringLiteral("笔模式 ▾"));
         if (onDesktop_) {
             shelf.cursor->setChecked(desktopTool_ == Tool::Cursor);
-            shelf.draw->setChecked(desktopTool_ == Tool::Pen);
             shelf.automatic->setEnabled(desktopMode_ == InputMode::Pen);
             shelf.automatic->setChecked(autoDesktopInput_ && desktopMode_ == InputMode::Pen);
-        } else {
-            shelf.draw->setText(toolName(drawingTool_) + QStringLiteral(" ▾"));
         }
-        shelf.erase->setText(toolName(eraserTool_) + QStringLiteral(" ▾"));
-        shelf.select->setText(toolName(selectionTool_) + QStringLiteral(" ▾"));
-        const auto colorStyle = QStringLiteral("QToolButton { border-left: 4px solid %1; }").arg(customColor_.name());
-        if (shelf.customColor->styleSheet() != colorStyle)
-            shelf.customColor->setStyleSheet(colorStyle);
+        const auto selected = canvas().selectedTool();
+        const auto updateToolButton = [this, selected](QToolButton *button, ToolGroup group) {
+            const bool active = toolGroup(selected) == group;
+            button->setChecked(active);
+            button->setText(toolName(active ? selected : rememberedTool(group)) + QStringLiteral(" ▾"));
+        };
+        updateToolButton(shelf.draw, ToolGroup::Draw);
+        updateToolButton(shelf.erase, ToolGroup::Erase);
+        updateToolButton(shelf.select, ToolGroup::Select);
+        if (shelf.customColor->data().value<QColor>() != customColor_) {
+            shelf.customColor->setData(customColor_);
+            shelf.customColor->setIcon(swatchIcon(customColor_));
+        }
         QString status = QStringLiteral("%1 · %2").arg(toolName(canvas().visibleTool()), canvas().pressureStatus());
         if (!onDesktop_) {
             status += QStringLiteral(" · 视图 %1%").arg(qRound(board_->zoomPercent()));
@@ -765,14 +794,25 @@ private:
         updateControls();
     }
 
+    Tool rememberedTool(ToolGroup group) const
+    {
+        switch (group) {
+        case ToolGroup::Draw: return drawingTool_;
+        case ToolGroup::Erase: return eraserTool_;
+        case ToolGroup::Select: return selectionTool_;
+        case ToolGroup::Cursor: return Tool::Cursor;
+        }
+        return Tool::Cursor;
+    }
+
     void chooseTool(Tool tool)
     {
-        if (tool == Tool::Pen || tool == Tool::Line || tool == Tool::Rectangle || tool == Tool::Ellipse)
-            drawingTool_ = tool;
-        else if (tool == Tool::WholeEraser || tool == Tool::PointEraser)
-            eraserTool_ = tool;
-        else if (tool == Tool::RectangleSelection || tool == Tool::Lasso)
-            selectionTool_ = tool;
+        switch (toolGroup(tool)) {
+        case ToolGroup::Draw: drawingTool_ = tool; break;
+        case ToolGroup::Erase: eraserTool_ = tool; break;
+        case ToolGroup::Select: selectionTool_ = tool; break;
+        case ToolGroup::Cursor: break;
+        }
         if (onDesktop_) {
             desktopTool_ = tool;
             if (tool != Tool::Cursor)
