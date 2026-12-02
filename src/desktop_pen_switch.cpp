@@ -296,6 +296,8 @@ void DesktopPenSwitch::setOverlay(HWND window, bool penSelected)
         state_->sharedPosition.reset();
         state_->penMapping.reset();
         state_->penContact = false;
+        state_->nativePenSwitches = 0;
+        state_->nativePenPosition.reset();
     }
     state_->overlay = window;
     state_->penSelected = penSelected;
@@ -349,6 +351,8 @@ void DesktopPenSwitch::receiveRawInput(HRAWINPUT handle)
         state_->tipDown = sample->tip;
         if (before && before->inRange && !sample->inRange) {
             state_->penMapping.reset();
+            state_->penContact = false;
+            state_->nativePenSwitches = 0;
             selectCursor(PenReleaseDelayMs);
         }
     }
@@ -360,6 +364,8 @@ void DesktopPenSwitch::forgetDevice(HANDLE handle)
     if (state_->penDevice == handle) {
         state_->penDevice = nullptr;
         state_->tipDown = false;
+        state_->penContact = false;
+        state_->nativePenSwitches = 0;
         selectCursor(0);
     }
 }
@@ -476,8 +482,10 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
     if (QApplication::activePopupWidget() || QApplication::activeModalWidget()
         || !contains(state_->overlay, event.pt))
         return;
+    const bool penActive = (state_->penContact || state_->nativePenSwitches)
+        && GetTickCount() - state_->nativePenTime < 100;
     if (state_->scene != Scene::DesktopAutomatic) {
-        if (state_->sharedPosition && !state_->penContact) {
+        if (state_->sharedPosition && !penActive) {
             state_->sharedPosition.reset();
             state_->penMapping.reset();
             const auto revision = state_->revision;
@@ -491,7 +499,7 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
     if (contains(state_->toolbar, event.pt))
         return;
     state_->lastMouseTime = GetTickCount();
-    if (!state_->penSelected || state_->tipDown)
+    if (!state_->penSelected || state_->tipDown || penActive)
         return;
     if (!state_->mouseSwitched) {
         state_->mouseSwitched = true;

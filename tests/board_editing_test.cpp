@@ -53,6 +53,22 @@ bool localEraserKeepsBothEndsAndUndoesInOneStep(PenInput &pen)
     const auto original = canvas.page().objects.first();
 
     canvas.setTool(Tool::PointEraser);
+    const auto inkAtCrossing = [&] {
+        const auto pixmap = canvas.grab();
+        const auto point = (QPointF(265, 170) * pixmap.devicePixelRatio()).toPoint();
+        return pixmap.toImage().pixelColor(point) != canvas.page().background;
+    };
+    if (!inkAtCrossing())
+        return false;
+    QTest::mousePress(&canvas, Qt::LeftButton, {}, QPoint(265, 135));
+    QTest::mouseMove(&canvas, QPoint(265, 185));
+    if (inkAtCrossing() || canvas.page().objects.size() != 1)
+        return false;
+    QTest::keyClick(&canvas, Qt::Key_Escape);
+    QTest::mouseRelease(&canvas, Qt::LeftButton, {}, QPoint(265, 185));
+    if (!inkAtCrossing() || canvas.page().objects.first().id != original.id)
+        return false;
+
     drag(canvas, QPoint(265, 135), {{265, 165}, {265, 180}}, QPoint(265, 205));
     const auto pieces = canvas.page().objects;
     if (pieces.size() != 2 || pieces.first().points.first().position != original.points.first().position

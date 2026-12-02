@@ -104,6 +104,10 @@ private:
         QPainterPath strokePreview;
         QList<QPointF> lasso;
         std::optional<BoardDocument> erased;
+        QList<QPointF> eraseTrace;
+        QImage eraseLayer;
+        QTransform eraseLayerView;
+        qreal eraseRadius = 0;
         bool eraseChanged = false;
     };
 
@@ -135,6 +139,9 @@ private:
     QRectF erase(QPointF from, QPointF to);
     bool inkLayerMatches() const;
     void rebuildInkLayer();
+    void paintInkLayer(const QList<BoardObject> &objects, const QRegion &dirty);
+    void ensureEraseLayer();
+    void maskErasedSegment(QPointF from, QPointF to);
     void announce();
     void zoomAt(QPointF local, qreal factor);
     QTransform transform() const;

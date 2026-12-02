@@ -7,7 +7,12 @@ namespace canvasfabric {
 
 qreal inkWidth(const Brush &brush, std::optional<qreal> pressure)
 {
-    const qreal weight = pressure ? std::pow(std::clamp(*pressure, 0.0, 1.0), brush.pressureExponent) : 0.5;
+    qreal weight = 0.5;
+    if (pressure) {
+        weight = std::clamp(*pressure, 0.0, 1.0);
+        if (brush.pressureExponent != 1)
+            weight = std::pow(weight, brush.pressureExponent);
+    }
     return brush.minimumWidth + (brush.maximumWidth - brush.minimumWidth) * weight;
 }
 

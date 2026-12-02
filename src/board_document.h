@@ -68,6 +68,8 @@ QRectF objectBounds(const QList<BoardObject> &objects);
 QRectF pageBounds(const BoardPage &page);
 bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal radius, bool wholeObject,
                   QRectF *changedBounds = nullptr);
+bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qreal radius,
+                    QList<QRectF> *changedBounds = nullptr);
 
 bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error);
 std::optional<BoardDocument> openBoard(const QString &fileName, QString &error);

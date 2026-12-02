@@ -112,14 +112,14 @@ std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUui
     return objects;
 }
 
-qreal distanceToSegment(QPointF point, QPointF from, QPointF to)
+qreal squaredDistanceToSegment(QPointF point, QPointF from, QPointF to)
 {
     const QPointF line = to - from;
     const qreal lengthSquared = QPointF::dotProduct(line, line);
     const qreal location = lengthSquared > 0
         ? std::clamp(QPointF::dotProduct(point - from, line) / lengthSquared, 0.0, 1.0) : 0;
     const QPointF delta = point - (from + line * location);
-    return std::hypot(delta.x(), delta.y());
+    return QPointF::dotProduct(delta, delta);
 }
 
 InkPoint interpolate(const InkPoint &from, const InkPoint &to, qreal at)
@@ -191,11 +191,11 @@ struct EraserSweep {
     QPointF from;
     QPointF to;
     qreal radius;
-    QPainterPath path;
 
     bool hits(const InkPoint &point, const Brush &brush) const
     {
-        return distanceToSegment(point.position, from, to) <= radius + inkWidth(brush, point.pressure) / 2;
+        const qreal reach = radius + inkWidth(brush, point.pressure) / 2;
+        return squaredDistanceToSegment(point.position, from, to) <= reach * reach;
     }
 
     std::optional<QList<QList<InkPoint>>> cut(const BoardObject &object) const
@@ -358,19 +358,20 @@ QRectF pageBounds(const BoardPage &page)
 bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal radius, bool wholeObject,
                   QRectF *changedBounds)
 {
-    const EraserSweep sweep{from, to, radius, inkOutline({{from, {}}, {to, {}}}, {2 * radius, 2 * radius, 1})};
-    const auto bounds = sweep.path.boundingRect();
+    const EraserSweep sweep{from, to, radius};
+    const auto outlineOfSweep = wholeObject ? inkOutline({{from, {}}, {to, {}}}, {2 * radius, 2 * radius, 1})
+                                            : QPainterPath{};
+    const auto bounds = QRectF(from, to).normalized().adjusted(-radius, -radius, radius, radius);
     bool changed = false;
     for (qsizetype index = objects.size(); index > 0;) {
         --index;
         const auto &object = std::as_const(objects).at(index);
-        if (!bounds.intersects(object.approximateBounds()))
-            continue;
-        const auto outline = object.outline();
-        if (!bounds.intersects(outline.boundingRect()))
+        const auto objectBounds = object.approximateBounds();
+        if (!bounds.intersects(objectBounds))
             continue;
         if (wholeObject) {
-            if (sweep.path.intersects(outline)) {
+            const auto outline = object.outline();
+            if (outlineOfSweep.intersects(outline)) {
                 if (changedBounds)
                     *changedBounds = changedBounds->united(outline.boundingRect());
                 objects.removeAt(index);
@@ -383,7 +384,7 @@ bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal r
         if (!parts)
             continue;
         if (changedBounds)
-            *changedBounds = changedBounds->united(outline.boundingRect());
+            *changedBounds = changedBounds->united(objectBounds);
         if (object.kind != ObjectKind::Stroke && parts->size() > 1
             && parts->constFirst().constFirst().position == parts->constLast().constLast().position) {
             auto tail = parts->takeLast();
@@ -401,6 +402,53 @@ bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal r
         }
         changed = true;
     }
+    return changed;
+}
+
+bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qreal radius,
+                    QList<QRectF> *changedBounds)
+{
+    if (path.isEmpty())
+        return false;
+    struct Segment {
+        QPointF from;
+        QPointF to;
+        QRectF bounds;
+    };
+    QList<Segment> segments;
+    auto previous = path.constFirst();
+    QRectF totalBounds;
+    for (const auto &point : path) {
+        const auto bounds = QRectF(previous, point).normalized().adjusted(-radius, -radius, radius, radius);
+        totalBounds = totalBounds.united(bounds);
+        segments.append({previous, point, bounds});
+        previous = point;
+    }
+
+    bool changed = false;
+    QList<BoardObject> result;
+    result.reserve(objects.size());
+    for (const auto &object : std::as_const(objects)) {
+        const auto bounds = object.approximateBounds();
+        if (!bounds.intersects(totalBounds)) {
+            result.append(object);
+            continue;
+        }
+        QList<BoardObject> remaining{object};
+        bool objectChanged = false;
+        for (const auto &segment : std::as_const(segments)) {
+            if (remaining.isEmpty())
+                break;
+            if (bounds.intersects(segment.bounds))
+                objectChanged |= eraseObjects(remaining, segment.from, segment.to, radius, false);
+        }
+        if (objectChanged && changedBounds)
+            changedBounds->append(bounds);
+        changed |= objectChanged;
+        result.append(remaining);
+    }
+    if (changed)
+        objects = std::move(result);
     return changed;
 }
 
