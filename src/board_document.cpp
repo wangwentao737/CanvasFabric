@@ -272,6 +272,24 @@ QPainterPath BoardObject::outline() const
     return stroker.createStroke(shapeCenterLine(*this));
 }
 
+QRectF BoardObject::approximateBounds() const
+{
+    if (points.isEmpty())
+        return {};
+    auto left = points.constFirst().position.x();
+    auto right = left;
+    auto top = points.constFirst().position.y();
+    auto bottom = top;
+    for (const auto &point : points) {
+        left = std::min(left, point.position.x());
+        right = std::max(right, point.position.x());
+        top = std::min(top, point.position.y());
+        bottom = std::max(bottom, point.position.y());
+    }
+    const auto radius = brush.maximumWidth / 2;
+    return QRectF(QPointF(left - radius, top - radius), QPointF(right + radius, bottom + radius));
+}
+
 void BoardObject::transform(qreal scale, QPointF anchor, QPointF offset)
 {
     for (auto &point : points)
@@ -337,7 +355,8 @@ QRectF pageBounds(const BoardPage &page)
     return QRectF(QPointF(), page.size).united(objectBounds(page.objects));
 }
 
-bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal radius, bool wholeObject)
+bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal radius, bool wholeObject,
+                  QRectF *changedBounds)
 {
     const EraserSweep sweep{from, to, radius, inkOutline({{from, {}}, {to, {}}}, {2 * radius, 2 * radius, 1})};
     const auto bounds = sweep.path.boundingRect();
@@ -345,11 +364,15 @@ bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal r
     for (qsizetype index = objects.size(); index > 0;) {
         --index;
         const auto &object = std::as_const(objects).at(index);
+        if (!bounds.intersects(object.approximateBounds()))
+            continue;
         const auto outline = object.outline();
         if (!bounds.intersects(outline.boundingRect()))
             continue;
         if (wholeObject) {
             if (sweep.path.intersects(outline)) {
+                if (changedBounds)
+                    *changedBounds = changedBounds->united(outline.boundingRect());
                 objects.removeAt(index);
                 changed = true;
             }
@@ -359,6 +382,8 @@ bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal r
         auto parts = sweep.cut(stroke);
         if (!parts)
             continue;
+        if (changedBounds)
+            *changedBounds = changedBounds->united(outline.boundingRect());
         if (object.kind != ObjectKind::Stroke && parts->size() > 1
             && parts->constFirst().constFirst().position == parts->constLast().constLast().position) {
             auto tail = parts->takeLast();

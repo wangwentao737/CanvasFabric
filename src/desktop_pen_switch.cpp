@@ -28,6 +28,8 @@ constexpr USAGE PositionX = 0x30;
 constexpr USAGE PositionY = 0x31;
 constexpr DWORD PenReleaseDelayMs = 45;
 constexpr DWORD CursorMoveEchoMs = 50;
+constexpr DWORD PenMouseEchoMs = 36;
+constexpr int CursorSyncIntervalMs = 24;
 
 struct DigitizerSample {
     bool inRange = false;
@@ -193,6 +195,9 @@ struct DesktopPenSwitch::State {
     quint64 penMouseSequence = 0;
     std::optional<QPoint> cursorMove;
     DWORD cursorMoveTime = 0;
+    std::optional<QPoint> nativePenPosition;
+    DWORD nativePenTime = 0;
+    quint32 nativePenSwitches = 0;
     bool syncScheduled = false;
     quint64 revision = 0;
     QHash<HANDLE, DigitizerDevice> devices;
@@ -270,6 +275,8 @@ void DesktopPenSwitch::stop()
     state_->sharedPosition.reset();
     state_->penMapping.reset();
     state_->cursorMove.reset();
+    state_->nativePenPosition.reset();
+    state_->nativePenSwitches = 0;
     state_->devices.clear();
 }
 
@@ -362,6 +369,7 @@ std::optional<QPoint> DesktopPenSwitch::penPosition(const PenSample &sample)
     if (sample.phase == PenPhase::Cancel) {
         state_->penMapping.reset();
         state_->penContact = false;
+        state_->nativePenSwitches = 0;
         return std::nullopt;
     }
     RECT bounds{};
@@ -370,9 +378,11 @@ std::optional<QPoint> DesktopPenSwitch::penPosition(const PenSample &sample)
         || QApplication::activePopupWidget() || QApplication::activeModalWidget())
         return std::nullopt;
 
-    if (state_->scene != Scene::DesktopAutomatic)
-        state_->penContact = sample.phase == PenPhase::Down || sample.phase == PenPhase::Move;
+    state_->penContact = sample.phase == PenPhase::Down || sample.phase == PenPhase::Move;
     const auto physicalPosition = sample.screenPixels.toPoint();
+    state_->nativePenPosition = physicalPosition;
+    state_->nativePenTime = GetTickCount();
+    state_->nativePenSwitches = sample.signalsHeld;
     if (!state_->sharedPosition) {
         const auto mouse = state_->mousePosition.value_or(physicalPosition);
         const POINT point{mouse.x(), mouse.y()};
@@ -389,9 +399,9 @@ std::optional<QPoint> DesktopPenSwitch::penPosition(const PenSample &sample)
     state_->sharedPosition = next;
     state_->penMouseSequence = state_->mouseSequence;
 
-    if (!state_->syncScheduled) {
+    if (!state_->syncScheduled && !state_->penContact && !state_->nativePenSwitches) {
         state_->syncScheduled = true;
-        QTimer::singleShot(0, this, [this] {
+        QTimer::singleShot(sample.phase == PenPhase::Up ? 0 : CursorSyncIntervalMs, this, [this] {
             state_->syncScheduled = false;
             syncCursor();
         });
@@ -403,6 +413,7 @@ void DesktopPenSwitch::syncCursor()
 {
     if (!active() || !state_->penSelected || !state_->sharedPosition || state_->mouseSwitched
         || state_->mouseButtons || state_->mouseSequence != state_->penMouseSequence
+        || state_->penContact || state_->nativePenSwitches
         || QApplication::activePopupWidget() || QApplication::activeModalWidget())
         return;
     if (state_->scene == Scene::Whiteboard) {
@@ -414,7 +425,7 @@ void DesktopPenSwitch::syncCursor()
     // Update only the cursor location. Windows still delivers every real mouse event to its target.
     const auto position = *state_->sharedPosition;
     const POINT target{position.x(), position.y()};
-    if (!contains(state_->overlay, target))
+    if (!contains(state_->overlay, target) || contains(state_->toolbar, target))
         return;
     POINT current{};
     if (!GetPhysicalCursorPos(&current))
@@ -444,6 +455,12 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
     const QPoint position(event.pt.x, event.pt.y);
     if (type == WM_MOUSEMOVE && state_->cursorMove == position
         && GetTickCount() - state_->cursorMoveTime < CursorMoveEchoMs)
+        return;
+    // Some pen drivers also move the Windows mouse cursor without the usual pen signature.
+    // Ignore that echo for device switching while still forwarding the native event unchanged.
+    if (state_->nativePenPosition && GetTickCount() - state_->nativePenTime < PenMouseEchoMs
+        && (*state_->nativePenPosition - position).manhattanLength() <= 2
+        && (type == WM_MOUSEMOVE || (state_->nativePenSwitches && (type == WM_RBUTTONDOWN || type == WM_RBUTTONUP))))
         return;
     const auto button = mouseButton(type, event.mouseData);
     if (button) {

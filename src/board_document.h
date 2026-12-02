@@ -23,6 +23,7 @@ struct BoardObject {
     QList<InkPoint> points;
 
     QPainterPath outline() const;
+    QRectF approximateBounds() const;
     void transform(qreal scale, QPointF anchor, QPointF offset);
 };
 
@@ -65,7 +66,8 @@ private:
 void paintObjects(QPainter &painter, const QList<BoardObject> &objects);
 QRectF objectBounds(const QList<BoardObject> &objects);
 QRectF pageBounds(const BoardPage &page);
-bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal radius, bool wholeObject);
+bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal radius, bool wholeObject,
+                  QRectF *changedBounds = nullptr);
 
 bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error);
 std::optional<BoardDocument> openBoard(const QString &fileName, QString &error);

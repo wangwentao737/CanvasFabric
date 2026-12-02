@@ -49,7 +49,7 @@ public:
     PenInput();
     ~PenInput() override;
 
-    void attach(QWidget &surface, Handler handler, DiagnosticHandler diagnostic = {});
+    void attach(QWidget &surface, Handler handler, DiagnosticHandler diagnostic = {}, bool drawOwnCursor = false);
     void detach(QWidget &surface);
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
 

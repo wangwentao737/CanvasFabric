@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QCloseEvent>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QFileDialog>
 #include <QFrame>
@@ -142,6 +143,7 @@ struct Shelf {
     QToolButton *cursor = nullptr;
     QToolButton *erase = nullptr;
     QToolButton *select = nullptr;
+    QToolButton *customColor = nullptr;
     QAction *automatic = nullptr;
     QToolButton *undo = nullptr;
     QToolButton *redo = nullptr;
@@ -159,6 +161,11 @@ public:
                 canvas().clearPenCursor();
         })
     {
+        const QSettings settings;
+        brushWidth_ = std::clamp(settings.value(QStringLiteral("brush/maximumWidth"), brushWidth_).toInt(), 1, 60);
+        const QColor savedColor(settings.value(QStringLiteral("brush/customColor")).toString());
+        if (savedColor.isValid())
+            customColor_ = savedColor;
         setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
         setWindowTitle(QStringLiteral("织墨白板[*]"));
         board_ = new BoardCanvas(input_, this);
@@ -375,6 +382,14 @@ private:
             details->addWidget(dot);
             connect(dot, &QPushButton::clicked, this, [this, color] { canvas().setSwatch(color); });
         }
+        shelf.customColor = new QToolButton(frame);
+        shelf.customColor->setText(QStringLiteral("自定义色"));
+        shelf.customColor->setFocusPolicy(Qt::NoFocus);
+        shelf.customColor->setToolTip(QStringLiteral("点击使用已保存的颜色，右侧箭头更改自定义色"));
+        details->addWidget(shelf.customColor);
+        auto *customColors = menuFor(shelf.customColor, QToolButton::MenuButtonPopup);
+        customColors->addAction(QStringLiteral("更改自定义色…"), this, [this] { chooseCustomColor(); });
+        connect(shelf.customColor, &QToolButton::clicked, this, [this] { canvas().setSwatch(customColor_); });
         shelf.undo = control(QStringLiteral("撤销"));
         shelf.redo = control(QStringLiteral("重做"));
         connect(shelf.undo, &QToolButton::clicked, this, [this] { canvas().undo(); });
@@ -395,6 +410,7 @@ private:
             files->addAction(QStringLiteral("退出"), this, [this] { close(); });
         }
         auto *settings = menuFor(control(QStringLiteral("设置 ▾")), QToolButton::InstantPopup);
+        settings->addAction(QStringLiteral("画笔粗细…"), this, [this] { brushDialog(false); });
         if (!desktop) {
             settings->addAction(QStringLiteral("白板"), this, [this] { board_->setBackground(WhiteBoard); });
             settings->addAction(QStringLiteral("黑板"), this, [this] { board_->setBackground(BlackBoard); });
@@ -448,6 +464,9 @@ private:
         }
         shelf.erase->setText(toolName(eraserTool_) + QStringLiteral(" ▾"));
         shelf.select->setText(toolName(selectionTool_) + QStringLiteral(" ▾"));
+        const auto colorStyle = QStringLiteral("QToolButton { border-left: 4px solid %1; }").arg(customColor_.name());
+        if (shelf.customColor->styleSheet() != colorStyle)
+            shelf.customColor->setStyleSheet(colorStyle);
         QString status = QStringLiteral("%1 · %2").arg(toolName(canvas().visibleTool()), canvas().pressureStatus());
         if (!onDesktop_) {
             status += QStringLiteral(" · 视图 %1%").arg(qRound(board_->zoomPercent()));
@@ -576,8 +595,22 @@ private:
             value, eraser ? 2 : 1, eraser ? 80 : 60, 1, &accepted);
         if (accepted) {
             value = entered;
+            if (!eraser)
+                QSettings().setValue(QStringLiteral("brush/maximumWidth"), brushWidth_);
             applyBrush();
         }
+    }
+
+    void chooseCustomColor()
+    {
+        const auto picked = QColorDialog::getColor(customColor_, activeWindow(), QStringLiteral("自定义画笔颜色"),
+                                                   QColorDialog::DontUseNativeDialog);
+        if (!picked.isValid())
+            return;
+        customColor_ = picked;
+        QSettings().setValue(QStringLiteral("brush/customColor"), customColor_.name());
+        canvas().setSwatch(customColor_);
+        updateControls();
     }
 
     bool discardOrSave()
@@ -832,6 +865,7 @@ private:
     bool autoDesktopInput_ = true;
     bool escapeRegistered_ = false;
     int brushWidth_ = 7;
+    QColor customColor_ = QColor(92, 69, 178);
     int eraserRadius_ = 14;
     QString projectPath_;
     std::optional<QPoint> boardShelfPosition_;

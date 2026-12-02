@@ -248,7 +248,7 @@ PenInput::~PenInput()
     QCoreApplication::instance()->removeNativeEventFilter(this);
 }
 
-void PenInput::attach(QWidget &surface, Handler handler, DiagnosticHandler diagnostic)
+void PenInput::attach(QWidget &surface, Handler handler, DiagnosticHandler diagnostic, bool drawOwnCursor)
 {
     detach(surface);
     const auto id = static_cast<quintptr>(surface.winId());
@@ -257,7 +257,14 @@ void PenInput::attach(QWidget &surface, Handler handler, DiagnosticHandler diagn
         nativeData_->properties.clear();
     }
     targets_.insert(id, {&surface, std::move(handler), std::move(diagnostic)});
-    RegisterPointerDeviceNotifications(reinterpret_cast<HWND>(id), FALSE);
+    const auto window = reinterpret_cast<HWND>(id);
+    RegisterPointerDeviceNotifications(window, FALSE);
+    if (drawOwnCursor) {
+        const BOOL disabled = FALSE;
+        for (const auto feedback : {FEEDBACK_PEN_BARRELVISUALIZATION, FEEDBACK_PEN_TAP,
+                                   FEEDBACK_PEN_DOUBLETAP, FEEDBACK_PEN_PRESSANDHOLD, FEEDBACK_PEN_RIGHTTAP})
+            SetWindowFeedbackSetting(window, feedback, 0, sizeof(disabled), &disabled);
+    }
 }
 
 void PenInput::detach(QWidget &surface)
@@ -355,7 +362,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
         state.sample.phase = PenPhase::Cancel;
         state.sample.signalsHeld = 0;
         target.handler(state.sample);
-        return false;
+        return consume();
     }
 
     POINTER_INPUT_TYPE type = PT_POINTER;
@@ -380,7 +387,8 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
         state = {};
     state.window = window;
     std::vector<POINTER_PEN_INFO> history;
-    if (msg.message == WM_POINTERUPDATE && current.pointerInfo.historyCount > 1) {
+    const bool useHistory = msg.message == WM_POINTERUPDATE || msg.message == WM_POINTERUP;
+    if (useHistory && current.pointerInfo.historyCount > 1) {
         UINT32 count = std::min<UINT32>(current.pointerInfo.historyCount, 4096);
         history.resize(count);
         if (GetPointerPenInfoHistory(id, &count, history.data()))
@@ -423,7 +431,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
             if (raw.tip)
                 contact = state.contact;
         }
-        if (msg.message == WM_POINTERUPDATE && info.PerformanceCount != 0) {
+        if (useHistory && (!last || msg.message != WM_POINTERUP) && info.PerformanceCount != 0) {
             const bool sameState = held == state.sample.signalsHeld && it->penFlags == state.sample.nativePenFlags
                 && static_cast<quint32>(info.ButtonChangeType) == state.sample.nativeButtonChange
                 && contact == state.contact

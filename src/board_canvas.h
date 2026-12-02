@@ -3,6 +3,7 @@
 #include "board_document.h"
 #include "pen_input.h"
 
+#include <QImage>
 #include <QSet>
 #include <QWidget>
 
@@ -12,6 +13,7 @@ class QContextMenuEvent;
 class QKeyEvent;
 class QMouseEvent;
 class QPaintEvent;
+class QPushButton;
 class QResizeEvent;
 class QTouchEvent;
 class QWheelEvent;
@@ -99,6 +101,7 @@ private:
         QPointF anchor;
         qreal scale = 1;
         BoardObject drawing;
+        QPainterPath strokePreview;
         QList<QPointF> lasso;
         std::optional<BoardDocument> erased;
         bool eraseChanged = false;
@@ -117,16 +120,21 @@ private:
     };
 
     void onPen(const PenSample &sample);
+    QPushButton *selectionButtonAt(QPointF local) const;
+    void setPenCursor(QPointF position, Tool tool);
+    QRect penCursorBounds() const;
     void touch(QTouchEvent &event);
     void start(Source source, QPointF local, std::optional<qreal> pressure, Tool tool);
     void move(QPointF local, std::optional<qreal> pressure);
-    void finish(QPointF local);
+    void finish(QPointF local, bool includeEndpoint = true);
     void cancel();
     void clearSelection();
     void select(const Gesture &gesture);
-    void commit(BoardDocument document);
+    void commit(BoardDocument document, bool keepInkLayer = false);
     void afterRevision(const QUuid &visiblePage, int fallback);
-    void erase(QPointF from, QPointF to);
+    QRectF erase(QPointF from, QPointF to);
+    bool inkLayerMatches() const;
+    void rebuildInkLayer();
     void announce();
     void zoomAt(QPointF local, qreal factor);
     QTransform transform() const;
@@ -148,6 +156,12 @@ private:
     qreal zoom_ = 1;
     QPointF pan_;
     std::optional<QPointF> penCursor_;
+    Tool penCursorTool_ = Tool::Pen;
+    QPointer<QPushButton> penButton_;
+    quint32 penButtonPointer_ = 0;
+    QImage inkLayer_;
+    QTransform inkLayerView_;
+    QUuid inkLayerPage_;
     Gesture gesture_;
     TouchState touch_;
     quint32 penPointer_ = 0;
