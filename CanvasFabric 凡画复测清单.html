@@ -85,7 +85,7 @@
     <header>
       <h1>凡画 S1 Pro 复测清单</h1>
       <p>满足通过条件后勾选。失败或暂时测不了的项目留空，并在页底记下结果。</p>
-      <p class="path">本轮各项使用 <code id="test-build">dist/side-eraser-light/CanvasFabric/bin/CanvasFabric.exe</code>。使用便携包时，在解压目录进入 <code>bin</code> 启动。先测侧键轻压和底部浮条悬停，再测密集批注的流畅度与笔迹定位。</p>
+      <p class="path">本轮各项使用 <code id="test-build">dist/shared-shelf/CanvasFabric/bin/CanvasFabric.exe</code>。使用便携包时，在解压目录进入 <code>bin</code> 启动。先测底部浮条悬停，再记录侧键轻压。密集批注的流畅度与笔迹定位可随后复查。</p>
       <div class="status">
         <output id="progress" aria-live="polite"></output>
         <small id="storage-status"></small>
@@ -115,7 +115,7 @@
       <p>先用鼠标停在画布一处，再用笔不落笔、匀速悬停扫过接续点，检查指针是否突然变速或跳动。再试轻重变化、快写和抬笔。把笔移出感应范围，保持鼠标静止后写第二笔。检查墨迹跟随笔尖标记、底边可达，并且打开橡皮菜单时旧标记消失。</p>
       <label class="item"><input id="whiteboard-position" type="checkbox"><span><strong>白板 · 笔迹对齐，底边可达</strong><small>若出现偏移，记下落笔、中段或抬笔。</small></span></label>
       <label class="item"><input id="annotation-position" type="checkbox"><span><strong>屏幕批注 · 笔迹对齐，底边可达</strong><small>连续用笔写一轮，再用鼠标在别处点一下、换回笔写一轮。若有偏移，记下是哪一轮，以及发生在落笔、中段还是抬笔。</small></span></label>
-      <label class="item"><input id="shelf-pen-hover" type="checkbox"><span><strong>白板和屏幕批注 · 进入底部浮条只显示一个指针</strong><small>在手模式、笔模式下各试一次。笔尖不接触，从画布缓慢移到按钮、扫过间隙再返回。再用鼠标在离浮条较远的位置停下，换笔重复。检查是否瞬移、重影、误点击或误落墨。</small></span></label>
+      <label class="item"><input id="shared-shelf-pen-hover" type="checkbox"><span><strong>白板和屏幕批注 · 进入底部浮条只显示一个指针</strong><small>在手模式、笔模式下各试一次。先用鼠标停在离浮条较远的位置，再换笔悬停扫过按钮和间隙并返回画布。稍停在一个按钮上，用笔点它，再用鼠标点选别的工具。核对指针位置、实际命中的按钮及鼠标光标恢复。</small></span></label>
     </fieldset>
 
     <fieldset>

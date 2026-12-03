@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QPoint>
+#include <QString>
 #include <memory>
 #include <functional>
 #include <optional>
@@ -23,9 +24,11 @@ public:
     void stop();
     bool active() const;
     void setOverlay(HWND window, bool penSelected);
+    void setRawDiagnostic(std::function<void(const QString &)> report);
     void receiveRawInput(HRAWINPUT handle);
     void forgetDevice(HANDLE handle);
-    void penOnToolbar(HWND toolbar, const PenSample &sample);
+    std::optional<QPoint> penOnToolbar(HWND toolbar, const PenSample &sample);
+    std::function<void()> mouseOnToolbar;
     std::optional<QPoint> penPosition(const PenSample &sample);
 
 private:
@@ -36,8 +39,11 @@ private:
     void selectCursor(DWORD deferMs);
     void selectPen();
     void syncCursor();
+    bool updateRawRegistration(bool wanted);
+    std::optional<QPoint> mappedPenPosition(const PenSample &sample, bool onToolbar);
 
     SwitchTool switchTool_;
+    std::function<void(const QString &)> rawDiagnostic_;
     std::unique_ptr<State> state_;
 };
 

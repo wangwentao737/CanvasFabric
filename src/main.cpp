@@ -211,10 +211,17 @@ public:
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_ShowWithoutActivating);
         setWindowOpacity(ToolbarOpacity);
+        penMarker_ = new QLabel(this);
+        penMarker_->setObjectName(QStringLiteral("shelfPenPointer"));
+        penMarker_->setAttribute(Qt::WA_TransparentForMouseEvents);
+        penMarker_->setFixedSize(8, 8);
+        penMarker_->setStyleSheet(QStringLiteral("background: #17383b; border: 2px solid white; border-radius: 4px;"));
+        penMarker_->hide();
         input_.attach(*this, [this](const PenSample &sample) {
-            if (nativePenSample && !sample.historical)
+            if (nativePenSample)
                 nativePenSample(sample);
-            penSample(sample, sample.local);
+            else
+                penSample(sample, sample.local);
         }, {}, true);
     }
 
@@ -226,9 +233,24 @@ public:
 
     void setDragHandle(QWidget *handle) { dragHandle_ = handle; }
 
-    bool penSample(const PenSample &sample, QPointF point, std::optional<QPointF> physical = {})
+    void setNativePenPresence(bool present)
+    {
+        nativePenPresent_ = present;
+        updatePenCursor();
+    }
+
+    void clearPenTracking()
+    {
+        nativePenPresent_ = false;
+        penMarker_->hide();
+        updatePenCursor();
+    }
+
+    bool penSample(const PenSample &sample, QPointF point)
     {
         if (sample.phase == PenPhase::Cancel) {
+            penMarker_->hide();
+            updatePenCursor();
             if (pressedPointer_ == sample.pointer)
                 releasePenControl();
             if (dragPointer_ && dragPointer_ == sample.pointer)
@@ -245,14 +267,18 @@ public:
         if (!isVisible() || QApplication::activePopupWidget() || QApplication::activeModalWidget())
             return false;
 
-        if (sample.phase == PenPhase::Hover && physical)
-            point = *physical;
         auto *control = penControlAt(point);
-        bool onHandle = hitDragHandle(point);
-        if (!control && !onHandle && physical) {
-            control = penControlAt(*physical);
-            onHandle = hitDragHandle(*physical);
+        const bool onHandle = hitDragHandle(point);
+        if (control || onHandle) {
+            penMarker_->move(point.toPoint() - QPoint(4, 4));
+            if (penMarker_->isHidden()) {
+                penMarker_->raise();
+                penMarker_->show();
+            }
+        } else {
+            penMarker_->hide();
         }
+        updatePenCursor();
         if (pressedPointer_ == sample.pointer) {
             if (auto *button = qobject_cast<QAbstractButton *>(pressedControl_.data()))
                 button->setDown(button == control && sample.phase != PenPhase::Up);
@@ -294,6 +320,7 @@ public:
     std::function<void()> closeShelf;
     std::function<void(QPoint)> moveShelf;
     std::function<void(const PenSample &)> nativePenSample;
+    std::function<void()> nativeMouseActivity;
     std::function<void(HRAWINPUT)> rawInput;
     std::function<void(HANDLE)> removedInputDevice;
 
@@ -302,6 +329,7 @@ protected:
     {
         releasePenControl();
         endDrag();
+        clearPenTracking();
         QFrame::hideEvent(event);
     }
 
@@ -320,6 +348,9 @@ protected:
                 rawInput(reinterpret_cast<HRAWINPUT>(msg.lParam));
             else if (msg.message == WM_INPUT_DEVICE_CHANGE && msg.wParam == GIDC_REMOVAL && removedInputDevice)
                 removedInputDevice(reinterpret_cast<HANDLE>(msg.lParam));
+            else if ((msg.message == WM_MOUSEMOVE || msg.message == WM_LBUTTONDOWN || msg.message == WM_RBUTTONDOWN)
+                     && nativeMouseActivity)
+                nativeMouseActivity();
             if (msg.message == WM_HOTKEY && msg.wParam == RestoreCursorHotkey) {
                 if (restoreCursor)
                     restoreCursor();
@@ -369,6 +400,14 @@ protected:
     }
 
 private:
+    void updatePenCursor()
+    {
+        const auto shape = nativePenPresent_ || !penMarker_->isHidden() ? Qt::BlankCursor
+            : dragOffset_ && !dragPointer_ ? Qt::ClosedHandCursor : Qt::ArrowCursor;
+        if (cursor().shape() != shape)
+            setCursor(shape);
+    }
+
     bool hitDragHandle(QPointF point) const
     {
         return dragHandle_ && dragHandle_->isVisible() && QRectF(dragHandle_->geometry()).contains(point);
@@ -377,7 +416,7 @@ private:
     void beginDrag(QPointF position)
     {
         dragOffset_ = position - QPointF(pos());
-        setCursor(Qt::ClosedHandCursor);
+        updatePenCursor();
     }
 
     void dragTo(QPointF position)
@@ -388,10 +427,9 @@ private:
 
     void endDrag()
     {
-        if (dragOffset_)
-            unsetCursor();
         dragOffset_.reset();
         dragPointer_ = 0;
+        updatePenCursor();
     }
 
     QWidget *penControlAt(QPointF point)
@@ -413,6 +451,8 @@ private:
     QPointer<QWidget> pressedControl_;
     quint32 pressedPointer_ = 0;
     QPointer<QWidget> dragHandle_;
+    QLabel *penMarker_ = nullptr;
+    bool nativePenPresent_ = false;
     std::optional<QPointF> dragOffset_;
     quint32 dragPointer_ = 0;
     qreal dragPixelRatio_ = 1;
@@ -447,10 +487,12 @@ class CanvasFabricWindow final : public QWidget {
 public:
     explicit CanvasFabricWindow(PenInput &input)
         : input_(input), desktopPenSwitch_([this](bool pen) {
+            if (!pen) {
+                canvas().clearPenCursor();
+                activeShelf().clearPenTracking();
+            }
             if (onDesktop_ && desktop_ && desktopMode_ == InputMode::Pen && autoDesktopInput_)
                 chooseTool(pen ? desktopLastPenTool_ : Tool::Cursor);
-            else if (!pen)
-                canvas().clearPenCursor();
         })
     {
         const QSettings settings;
@@ -476,25 +518,33 @@ public:
         boardShelf_ = createShelf(boardToolbar, false);
         routePenToShelf(*board_, *boardToolbar);
         boardToolbar->nativePenSample = [this, boardToolbar](const PenSample &sample) {
-            if (sample.phase != PenPhase::Cancel)
-                board_->clearPenCursor();
-            desktopPenSwitch_.penOnToolbar(reinterpret_cast<HWND>(boardToolbar->winId()), sample);
+            forwardShelfPen(*boardToolbar, board_, sample);
         };
         floating_ = std::make_unique<FloatingShelf>(input_);
         floating_->setWindowTitle(QStringLiteral("屏幕批注工具栏"));
         floating_->nativePenSample = [this](const PenSample &sample) {
-            if (desktop_ && sample.phase != PenPhase::Cancel)
-                desktop_->clearPenCursor();
-            desktopPenSwitch_.penOnToolbar(reinterpret_cast<HWND>(floating_->winId()), sample);
+            forwardShelfPen(*floating_, desktop_, sample);
         };
+        desktopPenSwitch_.mouseOnToolbar = [this] {
+            activeShelf().clearPenTracking();
+            canvas().clearPenCursor();
+        };
+        for (auto *shelf : {boardToolbar, floating_.get()}) {
+            shelf->nativeMouseActivity = [this, shelf] {
+                if (!desktopPenSwitch_.active()) {
+                    shelf->clearPenTracking();
+                    canvas().clearPenCursor();
+                }
+            };
+            shelf->rawInput = [this](HRAWINPUT value) { desktopPenSwitch_.receiveRawInput(value); };
+            shelf->removedInputDevice = [this](HANDLE value) { desktopPenSwitch_.forgetDevice(value); };
+        }
         floating_->restoreCursor = [this] {
             if (desktopMode_ == InputMode::Pen)
                 autoDesktopInput_ = false;
             chooseTool(Tool::Cursor);
         };
         floating_->closeShelf = [this] { showBoard(); };
-        floating_->rawInput = [this](HRAWINPUT value) { desktopPenSwitch_.receiveRawInput(value); };
-        floating_->removedInputDevice = [this](HANDLE value) { desktopPenSwitch_.forgetDevice(value); };
         floating_->moveShelf = [this](QPoint point) {
             if (auto *screen = selectedScreen()) {
                 desktopShelfPositions_.insert(screen->name(), point);
@@ -543,6 +593,7 @@ public:
     ~CanvasFabricWindow() override
     {
         input_.setDiagnosticHandler({});
+        desktopPenSwitch_.setRawDiagnostic({});
         releaseDesktop();
         board_->changed = {};
         board_->penToolbar = {};
@@ -664,7 +715,10 @@ private:
         };
         const auto createMenu = [this](QToolButton *button) {
             auto *menu = new ShelfMenu(input_, button);
-            connect(menu, &QMenu::aboutToShow, this, [this] { canvas().clearPenCursor(); });
+            connect(menu, &QMenu::aboutToShow, this, [this] {
+                canvas().clearPenCursor();
+                activeShelf().clearPenTracking();
+            });
             return menu;
         };
         const auto instantMenu = [&createMenu](QToolButton *button) {
@@ -803,6 +857,10 @@ private:
     }
 
     BoardCanvas &canvas() const { return onDesktop_ && desktop_ ? *desktop_ : *board_; }
+    FloatingShelf &activeShelf() const
+    {
+        return onDesktop_ ? *floating_ : *static_cast<FloatingShelf *>(boardShelf_.frame);
+    }
     QWidget *activeWindow() { return onDesktop_ ? static_cast<QWidget *>(desktopShelf_.frame) : this; }
 
     void togglePenTrace()
@@ -814,10 +872,12 @@ private:
         penTraceLines_ = {QStringLiteral("CanvasFabric 笔输入记录 · %1")
                               .arg(QDateTime::currentDateTime().toString(Qt::ISODateWithMs))};
         penTraceClock_.start();
-        input_.setDiagnosticHandler([this](const QString &line) {
+        auto append = [this](const QString &line) {
             if (penTraceLines_.size() < PenTraceLineLimit)
                 penTraceLines_.append(QStringLiteral("%1 ms  %2").arg(penTraceClock_.elapsed()).arg(line));
-        });
+        };
+        input_.setDiagnosticHandler(append);
+        desktopPenSwitch_.setRawDiagnostic(std::move(append));
         boardShelf_.penTrace->setText(QStringLiteral("结束记录并保存笔输入"));
         desktopShelf_.penTrace->setText(boardShelf_.penTrace->text());
         penTraceTimer_.start(PenTraceDurationMs);
@@ -829,6 +889,7 @@ private:
             return;
         penTraceTimer_.stop();
         input_.setDiagnosticHandler({});
+        desktopPenSwitch_.setRawDiagnostic({});
         boardShelf_.penTrace->setText(StartPenTrace);
         desktopShelf_.penTrace->setText(StartPenTrace);
         if (penTraceLines_.size() == PenTraceLineLimit)
@@ -846,9 +907,25 @@ private:
     static void routePenToShelf(BoardCanvas &surface, FloatingShelf &shelf)
     {
         surface.penToolbar = [&surface, &shelf](const PenSample &sample, QPointF mapped) {
-            return shelf.penSample(sample, shelf.mapFromGlobal(surface.mapToGlobal(mapped)),
-                shelf.mapFromGlobal(surface.mapToGlobal(sample.local)));
+            return shelf.penSample(sample, shelf.mapFromGlobal(surface.mapToGlobal(mapped)));
         };
+    }
+
+    void forwardShelfPen(FloatingShelf &shelf, BoardCanvas *surface, const PenSample &sample)
+    {
+        if (!sample.historical)
+            shelf.setNativePenPresence(sample.phase != PenPhase::Cancel);
+        const auto mapped = desktopPenSwitch_.penOnToolbar(reinterpret_cast<HWND>(shelf.winId()), sample);
+        if (!surface) {
+            shelf.penSample(sample, sample.local);
+            return;
+        }
+        auto translated = sample;
+        translated.local = surface->mapFromGlobal(shelf.mapToGlobal(sample.local));
+        auto position = translated.local;
+        if (mapped)
+            position += (QPointF(*mapped) - sample.screenPixels) / surface->devicePixelRatioF();
+        surface->penFromToolbar(translated, position);
     }
 
     void updateControls()

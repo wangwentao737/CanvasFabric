@@ -13,6 +13,47 @@ namespace canvasfabric {
 
 class BoardEditingTest {
 public:
+    static bool sideSignalChangesPreserveRecordedErase(PenInput &pen)
+    {
+        BoardCanvas canvas(pen);
+        canvas.resize(700, 390);
+        BoardDocument initial;
+        auto &page = initial.pages.first();
+        page.size = canvas.size();
+        BoardObject line;
+        line.brush = {4, 4, 1};
+        line.points = {{QPointF(80, 180), {}}, {QPointF(610, 180), {}}};
+        page.objects = {line};
+        canvas.setDocument(initial);
+
+        PenSample sample;
+        sample.device = 1;
+        sample.deviceKey = QUuid::createUuid().toString();
+        sample.pointer = 142;
+        const auto send = [&](PenPhase phase, QPointF local, quint32 switches, int force) {
+            sample.phase = phase;
+            sample.local = local;
+            sample.signalsHeld = switches;
+            sample.pressure = (force / 8) / 1024.0;
+            sample.rawPressure = force / 8191.0;
+            canvas.onPen(sample);
+        };
+        send(PenPhase::Hover, {270, 150}, Eraser, 0);
+        send(PenPhase::Hover, {270, 155}, Barrel, 0);
+        if (canvas.visibleTool() != Tool::PointEraser || canvas.penPointer_ || canvas.canUndo())
+            return false;
+        send(PenPhase::Down, {270, 169}, Barrel, 91);
+        if (canvas.gesture_.action != BoardCanvas::Action::Erase)
+            return false;
+        send(PenPhase::Move, {270, 192}, Eraser, 91);
+        send(PenPhase::Up, {270, 198}, Eraser, 0);
+        send(PenPhase::Hover, {270, 200}, 0, 0);
+        if (canvas.visibleTool() != Tool::Pen || canvas.page().objects.size() != 2)
+            return false;
+        canvas.undo();
+        return canvas.page().objects.size() == 1 && canvas.page().objects.first().id == line.id && !canvas.canUndo();
+    }
+
     static bool sideEraserTakesOverDuringContact(PenInput &pen)
     {
         for (const bool desktop : {false, true}) {
@@ -519,6 +560,7 @@ int main(int argc, char **argv)
     PenInput pen;
     const bool lassoPassed = lassoExcludesInkOutsideItsOutline(pen);
     const bool eraserPassed = localEraserKeepsBothEndsAndUndoesInOneStep(pen);
+    const bool recordedEraserPassed = BoardEditingTest::sideSignalChangesPreserveRecordedErase(pen);
     const bool wholeEraserPassed = wholeEraserRemovesOnlyHitObjects(pen);
     const bool grazingPassed = localEraserCutsBriefGrazingContact();
     const bool keyReleasePassed = BoardEditingTest::finishesLightEraseAtKeyRelease(pen);
@@ -531,6 +573,8 @@ int main(int argc, char **argv)
         qCritical("Lasso selection included the surrounding rectangle or failed to select the enclosed ink.");
     if (!eraserPassed)
         qCritical("Local eraser removed untouched ink or could not restore the stroke in one undo.");
+    if (!recordedEraserPassed)
+        qCritical("The recorded FJ-85 side signal changes interrupted the eraser or turned zero pressure into ink contact.");
     if (!wholeEraserPassed)
         qCritical("Whole eraser cut a stroke or altered an object outside the swept area.");
     if (!grazingPassed)
@@ -547,6 +591,6 @@ int main(int argc, char **argv)
         qCritical("Cached local erasing differed from reopened or exported ink.");
     if (!desktopResizePassed)
         qCritical("Changing the desktop viewport discarded undo history or changed committed ink.");
-    return lassoPassed && eraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
+    return lassoPassed && eraserPassed && recordedEraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
         && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed ? 0 : 1;
 }

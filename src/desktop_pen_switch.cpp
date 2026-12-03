@@ -23,6 +23,9 @@ namespace {
 constexpr USAGE Digitizer = 0x0d;
 constexpr USAGE InRange = 0x32;
 constexpr USAGE TipSwitch = 0x42;
+constexpr USAGE TipPressure = 0x30;
+constexpr USAGE BarrelSwitch = 0x44;
+constexpr USAGE EraserSwitch = 0x45;
 constexpr USAGE Desktop = 0x01;
 constexpr USAGE PositionX = 0x30;
 constexpr USAGE PositionY = 0x31;
@@ -36,6 +39,9 @@ struct DigitizerSample {
     bool inRange = false;
     bool tip = false;
     std::optional<QPoint> position;
+    std::optional<ULONG> pressure;
+    bool eraser = false;
+    bool barrel = false;
 };
 
 struct DigitizerDevice {
@@ -43,6 +49,7 @@ struct DigitizerDevice {
     ULONG usageCapacity = 0;
     bool hasInRange = false;
     bool valid = false;
+    DWORD lastDiagnostic = 0;
     std::optional<DigitizerSample> previous;
 
     PHIDP_PREPARSED_DATA descriptor() const
@@ -94,7 +101,7 @@ DigitizerDevice describeDigitizer(HANDLE device)
     return result;
 }
 
-std::optional<DigitizerSample> decode(const DigitizerDevice &device, char *report, ULONG length)
+std::optional<DigitizerSample> decode(const DigitizerDevice &device, char *report, ULONG length, bool includePressure = false)
 {
     QVarLengthArray<USAGE, 16> active(device.usageCapacity);
     auto count = device.usageCapacity;
@@ -109,6 +116,14 @@ std::optional<DigitizerSample> decode(const DigitizerDevice &device, char *repor
     DigitizerSample sample;
     sample.tip = includes(TipSwitch);
     sample.inRange = device.hasInRange ? includes(InRange) || sample.tip : true;
+    if (includePressure) {
+        ULONG pressure = 0;
+        if (HidP_GetUsageValue(HidP_Input, Digitizer, 0, TipPressure, &pressure, descriptor, report, length)
+            == HIDP_STATUS_SUCCESS)
+            sample.pressure = pressure;
+        sample.eraser = includes(EraserSwitch);
+        sample.barrel = includes(BarrelSwitch);
+    }
     ULONG x = 0;
     ULONG y = 0;
     if (HidP_GetUsageValue(HidP_Input, Desktop, 0, PositionX, &x, descriptor, report, length) == HIDP_STATUS_SUCCESS
@@ -191,6 +206,7 @@ struct DesktopPenSwitch::State {
     Scene scene = Scene::DesktopAutomatic;
     HANDLE penDevice = nullptr;
     bool penSelected = false;
+    bool rawRegistered = false;
     bool tipDown = false;
     bool penContact = false;
     bool penOnToolbar = false;
@@ -237,18 +253,17 @@ bool DesktopPenSwitch::start(HWND toolbar, Scene scene)
     if (!state_->mouseHook)
         return false;
 
-    constexpr DWORD flags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
-    const RAWINPUTDEVICE digitizers[] = {
-        {Digitizer, 0x01, flags, toolbar},
-        {Digitizer, 0x02, flags, toolbar}
-    };
-    if (scene == Scene::DesktopAutomatic && !RegisterRawInputDevices(digitizers, 2, sizeof(RAWINPUTDEVICE))) {
-        UnhookWindowsHookEx(state_->mouseHook);
-        state_->mouseHook = nullptr;
-        return false;
-    }
     state_->scene = scene;
     state_->toolbar = toolbar;
+    if (scene == Scene::DesktopAutomatic || rawDiagnostic_) {
+        const bool registered = updateRawRegistration(true);
+        if (!registered && rawDiagnostic_)
+            rawDiagnostic_(QStringLiteral("后台数位器 Raw Input · 注册失败（%1）").arg(GetLastError()));
+        if (!registered && scene == Scene::DesktopAutomatic) {
+            stop();
+            return false;
+        }
+    }
     POINT mouse{};
     if (GetPhysicalCursorPos(&mouse))
         state_->mousePosition = QPoint(mouse.x, mouse.y);
@@ -265,13 +280,8 @@ void DesktopPenSwitch::stop()
         UnhookWindowsHookEx(state_->mouseHook);
         state_->mouseHook = nullptr;
     }
-    if (state_->toolbar && state_->scene == Scene::DesktopAutomatic) {
-        const RAWINPUTDEVICE digitizers[] = {
-            {Digitizer, 0x01, RIDEV_REMOVE, nullptr},
-            {Digitizer, 0x02, RIDEV_REMOVE, nullptr}
-        };
-        RegisterRawInputDevices(digitizers, 2, sizeof(RAWINPUTDEVICE));
-    }
+    updateRawRegistration(false);
+    state_->rawRegistered = false;
     state_->toolbar = nullptr;
     state_->overlay = nullptr;
     state_->penDevice = nullptr;
@@ -297,6 +307,29 @@ bool DesktopPenSwitch::active() const
     return state_->toolbar != nullptr;
 }
 
+bool DesktopPenSwitch::updateRawRegistration(bool wanted)
+{
+    if (state_->rawRegistered == wanted)
+        return true;
+    const DWORD flags = wanted ? RIDEV_INPUTSINK | RIDEV_DEVNOTIFY : RIDEV_REMOVE;
+    const auto window = wanted ? state_->toolbar : nullptr;
+    const RAWINPUTDEVICE digitizers[] = {{Digitizer, 0x01, flags, window}, {Digitizer, 0x02, flags, window}};
+    if (!RegisterRawInputDevices(digitizers, 2, sizeof(RAWINPUTDEVICE)))
+        return false;
+    state_->rawRegistered = wanted;
+    return true;
+}
+
+void DesktopPenSwitch::setRawDiagnostic(std::function<void(const QString &)> report)
+{
+    rawDiagnostic_ = std::move(report);
+    if (active()) {
+        const bool registered = updateRawRegistration(state_->scene == Scene::DesktopAutomatic || bool(rawDiagnostic_));
+        if (!registered && rawDiagnostic_)
+            rawDiagnostic_(QStringLiteral("后台数位器 Raw Input · 注册失败（%1）").arg(GetLastError()));
+    }
+}
+
 void DesktopPenSwitch::setOverlay(HWND window, bool penSelected)
 {
     if (!active())
@@ -315,7 +348,7 @@ void DesktopPenSwitch::setOverlay(HWND window, bool penSelected)
 
 void DesktopPenSwitch::receiveRawInput(HRAWINPUT handle)
 {
-    if (!active() || state_->scene != Scene::DesktopAutomatic)
+    if (!active() || (state_->scene != Scene::DesktopAutomatic && !rawDiagnostic_))
         return;
     UINT size = 0;
     if (GetRawInputData(handle, RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)) == UINT(-1)
@@ -345,10 +378,25 @@ void DesktopPenSwitch::receiveRawInput(HRAWINPUT handle)
         return;
 
     for (DWORD i = 0; i < reportCount; ++i) {
-        const auto sample = decode(device, storage.data() + reportOffset + size_t(i) * reportSize, reportSize);
+        const auto sample = decode(device, storage.data() + reportOffset + size_t(i) * reportSize, reportSize,
+                                   bool(rawDiagnostic_));
         if (!sample)
             continue;
         const auto before = std::exchange(device.previous, sample);
+        if (rawDiagnostic_) {
+            const auto now = GetTickCount();
+            const bool pressureChanged = !before || (before->pressure.value_or(0) > 0) != (sample->pressure.value_or(0) > 0);
+            if (pressureChanged || before->tip != sample->tip || before->barrel != sample->barrel
+                || before->eraser != sample->eraser || before->inRange != sample->inRange
+                || now - device.lastDiagnostic >= 250) {
+                device.lastDiagnostic = now;
+                rawDiagnostic_(QStringLiteral("后台数位器 Raw Input · 设备 0x%1 · 0D:42=%2 0D:44=%3 0D:45=%4 · 原始压力 %5")
+                    .arg(reinterpret_cast<quintptr>(header.hDevice), 0, 16).arg(sample->tip).arg(sample->barrel).arg(sample->eraser)
+                    .arg(sample->pressure ? QString::number(*sample->pressure) : QStringLiteral("无")));
+            }
+        }
+        if (state_->scene != Scene::DesktopAutomatic)
+            continue;
         const bool mouseJustUsed = state_->lastMouseTime && GetTickCount() - *state_->lastMouseTime < 100;
         if (penActivity(before, *sample) && (!state_->tipDown || state_->penDevice == header.hDevice)
             && !state_->mouseButtons && (sample->tip || !mouseJustUsed)) {
@@ -381,25 +429,32 @@ void DesktopPenSwitch::forgetDevice(HANDLE handle)
         state_->penMapping.reset();
 }
 
-void DesktopPenSwitch::penOnToolbar(HWND toolbar, const PenSample &sample)
+std::optional<QPoint> DesktopPenSwitch::penOnToolbar(HWND toolbar, const PenSample &sample)
 {
-    if (!active() || state_->toolbar != toolbar || sample.historical)
-        return;
+    if (!active() || state_->toolbar != toolbar)
+        return std::nullopt;
     if (sample.phase == PenPhase::Cancel) {
         if (state_->penOnToolbar) {
             state_->penContact = false;
             state_->nativePenSwitches = 0;
         }
-        return;
+        return std::nullopt;
     }
     state_->penOnToolbar = true;
     state_->penContact = sample.phase == PenPhase::Down || sample.phase == PenPhase::Move;
     state_->nativePenPosition = sample.screenPixels.toPoint();
     state_->nativePenTime = GetTickCount();
     state_->nativePenSwitches = sample.signalsHeld;
+    state_->penMouseSequence = state_->mouseSequence;
+    return state_->penMapping ? mappedPenPosition(sample, true) : std::nullopt;
 }
 
 std::optional<QPoint> DesktopPenSwitch::penPosition(const PenSample &sample)
+{
+    return mappedPenPosition(sample, false);
+}
+
+std::optional<QPoint> DesktopPenSwitch::mappedPenPosition(const PenSample &sample, bool onToolbar)
 {
     if (sample.phase == PenPhase::Cancel) {
         state_->penContact = false;
@@ -412,7 +467,7 @@ std::optional<QPoint> DesktopPenSwitch::penPosition(const PenSample &sample)
         || QApplication::activePopupWidget() || QApplication::activeModalWidget())
         return std::nullopt;
 
-    state_->penOnToolbar = false;
+    state_->penOnToolbar = onToolbar;
     state_->penContact = sample.phase == PenPhase::Down || sample.phase == PenPhase::Move;
     const auto physicalPosition = sample.screenPixels.toPoint();
     state_->nativePenPosition = physicalPosition;
@@ -436,7 +491,7 @@ std::optional<QPoint> DesktopPenSwitch::penPosition(const PenSample &sample)
     state_->sharedPosition = next;
     state_->penMouseSequence = state_->mouseSequence;
 
-    if (!state_->syncScheduled && !state_->penContact && !state_->nativePenSwitches) {
+    if (!state_->syncScheduled && !onToolbar && !state_->penContact && !state_->nativePenSwitches) {
         state_->syncScheduled = true;
         QTimer::singleShot(sample.phase == PenPhase::Up ? 0 : CursorSyncIntervalMs, this, [this] {
             state_->syncScheduled = false;
@@ -518,6 +573,14 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
         return;
     const bool penActive = (state_->penContact || state_->nativePenSwitches)
         && penAge < NativePenActivityMs;
+    const bool overToolbar = hitsToolbar(state_->toolbar, event.pt);
+    if (overToolbar && !penActive && mouseOnToolbar) {
+        const auto sequence = state_->mouseSequence;
+        QTimer::singleShot(0, this, [this, sequence] {
+            if (active() && state_->mouseSequence == sequence && state_->penMouseSequence != sequence && mouseOnToolbar)
+                mouseOnToolbar();
+        });
+    }
     if (state_->scene != Scene::DesktopAutomatic) {
         if (state_->sharedPosition && !penActive) {
             state_->sharedPosition.reset();
@@ -530,7 +593,7 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
         }
         return;
     }
-    if (hitsToolbar(state_->toolbar, event.pt))
+    if (overToolbar)
         return;
     state_->lastMouseTime = GetTickCount();
     if (state_->tipDown || penActive)

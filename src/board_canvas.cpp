@@ -452,14 +452,17 @@ void BoardCanvas::resetPenState()
     announce();
 }
 
-void BoardCanvas::clearPenCursor()
+void BoardCanvas::clearPenCursor(bool keepSystemHidden)
 {
-    if (!penCursor_)
-        return;
-    const auto dirty = penCursorBounds();
-    penCursor_.reset();
-    unsetCursor();
-    update(dirty);
+    if (penCursor_) {
+        const auto dirty = penCursorBounds();
+        penCursor_.reset();
+        update(dirty);
+    }
+    if (keepSystemHidden && cursor().shape() != Qt::BlankCursor)
+        setCursor(Qt::BlankCursor);
+    else if (!keepSystemHidden && cursor().shape() == Qt::BlankCursor)
+        unsetCursor();
 }
 
 QRect BoardCanvas::penCursorBounds() const
@@ -924,10 +927,15 @@ void BoardCanvas::tracePenRoute(const PenSample &sample, PenPhase phase, QPointF
         .arg(penCursor_.has_value()).arg(cursor().shape() == Qt::BlankCursor).arg(gesture_.action == Action::Erase));
 }
 
-void BoardCanvas::onPen(const PenSample &sample)
+void BoardCanvas::penFromToolbar(const PenSample &sample, QPointF mapped)
+{
+    onPen(sample, mapped);
+}
+
+void BoardCanvas::onPen(const PenSample &sample, std::optional<QPointF> mappedFromToolbar)
 {
     if (sample.phase == PenPhase::Cancel) {
-        if (sharedPenPosition)
+        if (sharedPenPosition && !mappedFromToolbar)
             sharedPenPosition(sample);
         if (penToolbar)
             penToolbar(sample, sample.local);
@@ -978,16 +986,16 @@ void BoardCanvas::onPen(const PenSample &sample)
     const bool sideEraser = state.temporary == Tool::PointEraser || previousTemporary == Tool::PointEraser
         || (suppressPenUntilUp_ && lightEraseContact_);
     const auto phase = eraserPhase(sample, currentTool, eraserPressed, sideEraser);
-    auto position = sample.local;
-    if (sharedPenPosition) {
+    auto position = mappedFromToolbar.value_or(sample.local);
+    if (sharedPenPosition && !mappedFromToolbar) {
         auto mappedSample = sample;
         mappedSample.phase = phase;
         if (const auto shared = sharedPenPosition(mappedSample))
             position += (QPointF(*shared) - sample.screenPixels) / devicePixelRatioF();
     }
     if (penPointer_ == 0 && penButtonPointer_ == 0 && penToolbar && penToolbar(sample, position)) {
-        clearPenCursor();
-        tracePenRoute(sample, phase, position, currentTool, u"底部工具栏");
+        clearPenCursor(true);
+        tracePenRoute(sample, phase, position, currentTool, mappedFromToolbar ? u"原生浮条→工具栏" : u"底部工具栏");
         return;
     }
     auto *button = selectionButtonAt(position);
@@ -1066,7 +1074,7 @@ void BoardCanvas::onPen(const PenSample &sample)
     }
     if ((priorTool != visibleTool() || pressureChanged) && changed)
         changed();
-    tracePenRoute(sample, phase, position, currentTool, u"画布");
+    tracePenRoute(sample, phase, position, currentTool, mappedFromToolbar ? u"原生浮条→画布" : u"画布");
 }
 
 QPushButton *BoardCanvas::selectionButtonAt(QPointF local) const

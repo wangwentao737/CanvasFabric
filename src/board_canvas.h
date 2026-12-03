@@ -76,7 +76,8 @@ public:
     void deleteSelection();
     void setSelectionColor(const QColor &color);
     void resetPenState();
-    void clearPenCursor();
+    void clearPenCursor(bool keepSystemHidden = false);
+    void penFromToolbar(const PenSample &sample, QPointF mapped);
     void connectNativeInput(bool enabled);
     void resizeDesktopPage(QSize size);
     void setDesktopCapture(bool enabled);
@@ -143,7 +144,7 @@ private:
         Tool tool;
     };
 
-    void onPen(const PenSample &sample);
+    void onPen(const PenSample &sample, std::optional<QPointF> mappedFromToolbar = {});
     void tracePenRoute(const PenSample &sample, PenPhase phase, QPointF position, Tool tool, QStringView route);
     PenPhase eraserPhase(const PenSample &sample, Tool tool, bool eraserPressed, bool sideEraser);
     QPushButton *selectionButtonAt(QPointF local) const;
