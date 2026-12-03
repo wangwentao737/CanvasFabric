@@ -81,6 +81,7 @@ public:
     void previewPopupPen(QPointF local);
     void penFromToolbar(const PenSample &sample);
     void connectNativeInput(bool enabled);
+    void updateDesktopInputStyle();
     void resizeDesktopPage(QSize size);
     void setDesktopCapture(bool enabled);
 

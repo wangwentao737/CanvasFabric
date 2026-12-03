@@ -22,6 +22,7 @@
 #include <QTouchEvent>
 #include <QWheelEvent>
 #include <QtMath>
+#include <qt_windows.h>
 
 #include <algorithm>
 #include <cmath>
@@ -141,7 +142,7 @@ void saveSideBindings(const QString &device, const SideBindings &bindings)
 
 BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
     : QWidget(parent, desktop ? Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
-                                   | Qt::WindowDoesNotAcceptFocus | Qt::WindowTransparentForInput
+                                   | Qt::WindowDoesNotAcceptFocus
                              : Qt::WindowFlags{}),
       input_(input),
       desktop_(desktop)
@@ -517,22 +518,35 @@ void BoardCanvas::setDesktopCapture(bool enabled)
 {
     if (!desktop_ || desktopCapture_ == enabled)
         return;
-    const bool showAgain = isVisible();
     if (!enabled)
         connectNativeInput(false);
     resetPenState();
     desktopCapture_ = enabled;
-    setWindowFlag(Qt::WindowTransparentForInput, !enabled);
-    if (showAgain)
-        show();
     if (enabled)
         connectNativeInput(true);
+    updateDesktopInputStyle();
     announce();
+}
+
+void BoardCanvas::updateDesktopInputStyle()
+{
+    const auto window = reinterpret_cast<HWND>(internalWinId());
+    if (!window)
+        return;
+    // Keep the displayed layered window and its pixels in place while changing input ownership.
+    const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    const auto target = desktopCapture_ ? style & ~WS_EX_TRANSPARENT : style | WS_EX_TRANSPARENT;
+    if (style != target)
+        SetWindowLongPtrW(window, GWL_EXSTYLE, target);
 }
 
 bool BoardCanvas::event(QEvent *event)
 {
     switch (event->type()) {
+    case QEvent::WinIdChange:
+        if (desktop_)
+            updateDesktopInputStyle();
+        break;
     case QEvent::TouchBegin:
     case QEvent::TouchUpdate:
     case QEvent::TouchEnd:

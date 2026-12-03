@@ -17,22 +17,6 @@
 #include <utility>
 
 namespace canvasfabric {
-namespace {
-
-constexpr USAGE Digitizer = 0x0d;
-constexpr USAGE InRange = 0x32;
-constexpr USAGE TipSwitch = 0x42;
-constexpr USAGE TipPressure = 0x30;
-constexpr USAGE BarrelSwitch = 0x44;
-constexpr USAGE EraserSwitch = 0x45;
-constexpr USAGE Desktop = 0x01;
-constexpr USAGE PositionX = 0x30;
-constexpr USAGE PositionY = 0x31;
-constexpr DWORD PenReleaseDelayMs = 45;
-constexpr DWORD CursorMoveEchoMs = 50;
-constexpr DWORD PenMouseEchoMs = 36;
-constexpr DWORD NativePenActivityMs = 100;
-constexpr int CursorSyncIntervalMs = 24;
 
 struct DigitizerSample {
     bool inRange = false;
@@ -41,7 +25,30 @@ struct DigitizerSample {
     std::optional<ULONG> pressure;
     bool eraser = false;
     bool barrel = false;
+    bool secondBarrel = false;
+    bool inverted = false;
+
+    bool sideActive() const { return inRange && (eraser || barrel || secondBarrel || inverted); }
 };
+
+namespace {
+
+constexpr USAGE Digitizer = 0x0d;
+constexpr USAGE InRange = 0x32;
+constexpr USAGE TipSwitch = 0x42;
+constexpr USAGE TipPressure = 0x30;
+constexpr USAGE InvertedSwitch = 0x3c;
+constexpr USAGE BarrelSwitch = 0x44;
+constexpr USAGE EraserSwitch = 0x45;
+constexpr USAGE SecondBarrelSwitch = 0x5a;
+constexpr USAGE Desktop = 0x01;
+constexpr USAGE PositionX = 0x30;
+constexpr USAGE PositionY = 0x31;
+constexpr DWORD PenReleaseDelayMs = 45;
+constexpr DWORD CursorMoveEchoMs = 50;
+constexpr DWORD PenMouseEchoMs = 36;
+constexpr DWORD NativePenActivityMs = 100;
+constexpr int CursorSyncIntervalMs = 24;
 
 struct DigitizerDevice {
     QByteArray preparsedData;
@@ -115,13 +122,15 @@ std::optional<DigitizerSample> decode(const DigitizerDevice &device, char *repor
     DigitizerSample sample;
     sample.tip = includes(TipSwitch);
     sample.inRange = device.hasInRange ? includes(InRange) || sample.tip : true;
+    sample.eraser = includes(EraserSwitch);
+    sample.barrel = includes(BarrelSwitch);
+    sample.secondBarrel = includes(SecondBarrelSwitch);
+    sample.inverted = includes(InvertedSwitch);
     if (includePressure) {
         ULONG pressure = 0;
         if (HidP_GetUsageValue(HidP_Input, Digitizer, 0, TipPressure, &pressure, descriptor, report, length)
             == HIDP_STATUS_SUCCESS)
             sample.pressure = pressure;
-        sample.eraser = includes(EraserSwitch);
-        sample.barrel = includes(BarrelSwitch);
     }
     ULONG x = 0;
     ULONG y = 0;
@@ -132,9 +141,10 @@ std::optional<DigitizerSample> decode(const DigitizerDevice &device, char *repor
     return sample;
 }
 
-bool penActivity(const std::optional<DigitizerSample> &before, const DigitizerSample &after)
+bool penActivity(const DigitizerSample *before, const DigitizerSample &after)
 {
     return after.inRange && (!before || !before->inRange || (after.tip && !before->tip)
+        || (after.sideActive() && !before->sideActive())
         || (after.position && after.position != before->position));
 }
 
@@ -197,6 +207,7 @@ struct DesktopPenSwitch::State {
     bool mouseSwitched = false;
     unsigned int mouseButtons = 0;
     std::optional<DWORD> lastMouseTime;
+    std::optional<DWORD> lastRawSideTime;
     std::optional<QPoint> lastPenPosition;
     quint64 mouseSequence = 0;
     quint64 penMouseSequence = 0;
@@ -270,6 +281,7 @@ void DesktopPenSwitch::stop()
     state_->mouseSwitched = false;
     state_->mouseButtons = 0;
     state_->lastMouseTime.reset();
+    state_->lastRawSideTime.reset();
     state_->lastPenPosition.reset();
     state_->cursorMove.reset();
     state_->nativePenPosition.reset();
@@ -370,23 +382,33 @@ void DesktopPenSwitch::receiveRawInput(HRAWINPUT handle)
                     .arg(sample->pressure ? QString::number(*sample->pressure) : QStringLiteral("无")));
             }
         }
-        if (state_->scene != Scene::DesktopAutomatic)
-            continue;
-        const bool mouseJustUsed = state_->lastMouseTime && GetTickCount() - *state_->lastMouseTime < 100;
-        if (penActivity(before, *sample) && (!state_->tipDown || state_->penDevice == header.hDevice)
-            && !state_->mouseButtons && (sample->tip || !mouseJustUsed)) {
-            state_->penDevice = header.hDevice;
-            state_->tipDown = sample->tip;
-            selectPen();
-        }
-        if (state_->penDevice != header.hDevice)
-            continue;
-        state_->tipDown = sample->tip;
-        if (before && before->inRange && !sample->inRange) {
-            state_->penContact = false;
-            state_->nativePenSwitches = 0;
-            selectCursor(PenReleaseDelayMs);
-        }
+        if (state_->scene == Scene::DesktopAutomatic)
+            handleDigitizerSample(header.hDevice, *sample, before ? &*before : nullptr);
+    }
+}
+
+void DesktopPenSwitch::handleDigitizerSample(HANDLE device, const DigitizerSample &sample, const DigitizerSample *before)
+{
+    const auto now = GetTickCount();
+    const bool mouseJustUsed = state_->lastMouseTime && now - *state_->lastMouseTime < 100;
+    const bool side = sample.sideActive();
+    const bool needsCapture = side && (!state_->penSelected || state_->mouseSwitched);
+    const bool startsPen = (penActivity(before, sample) || needsCapture)
+        && (!state_->tipDown || state_->penDevice == device) && !state_->mouseButtons
+        && (sample.tip || side || !mouseJustUsed);
+    if (startsPen)
+        state_->penDevice = device;
+    if (state_->penDevice != device)
+        return;
+
+    state_->tipDown = sample.tip;
+    state_->lastRawSideTime = side ? std::optional<DWORD>{now} : std::nullopt;
+    if (startsPen)
+        selectPen(sample.tip || side);
+    if (before && before->inRange && !sample.inRange) {
+        state_->penContact = false;
+        state_->nativePenSwitches = 0;
+        selectCursor(PenReleaseDelayMs);
     }
 }
 
@@ -396,6 +418,7 @@ void DesktopPenSwitch::forgetDevice(HANDLE handle)
     if (state_->penDevice == handle) {
         state_->penDevice = nullptr;
         state_->tipDown = false;
+        state_->lastRawSideTime.reset();
         state_->penContact = false;
         state_->nativePenSwitches = 0;
         selectCursor(0);
@@ -497,9 +520,12 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
     if (type == WM_MOUSEMOVE && state_->cursorMove == position
         && GetTickCount() - state_->cursorMoveTime < CursorMoveEchoMs)
         return;
-    const auto penAge = GetTickCount() - state_->nativePenTime;
-    // A driver can tag the compatibility right release differently from its press.
-    if (type == WM_RBUTTONDOWN && state_->nativePenSwitches && penAge < NativePenActivityMs)
+    const auto now = GetTickCount();
+    const auto penAge = now - state_->nativePenTime;
+    const bool rawSide = state_->lastRawSideTime && now - *state_->lastRawSideTime < NativePenActivityMs;
+    // A pen side switch can produce a compatibility press without a pen tag.
+    if ((type == WM_LBUTTONDOWN || type == WM_RBUTTONDOWN)
+        && (rawSide || (state_->nativePenSwitches && penAge < NativePenActivityMs)))
         return;
     // Some pen drivers also move the Windows mouse cursor without the usual pen signature.
     // Ignore that echo for device switching while still forwarding the native event unchanged.
@@ -519,8 +545,8 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
     if (QApplication::activePopupWidget() || QApplication::activeModalWidget()
         || !contains(state_->overlay, event.pt))
         return;
-    const bool penActive = (state_->penContact || state_->nativePenSwitches)
-        && penAge < NativePenActivityMs;
+    const bool penActive = rawSide || ((state_->penContact || state_->nativePenSwitches)
+        && penAge < NativePenActivityMs);
     const bool overToolbar = hitsToolbar(state_->toolbar, event.pt);
     if (overToolbar && !penActive && mouseOnToolbar) {
         const auto sequence = state_->mouseSequence;
@@ -577,10 +603,20 @@ void DesktopPenSwitch::selectCursor(DWORD deferMs)
     });
 }
 
-void DesktopPenSwitch::selectPen()
+void DesktopPenSwitch::selectPen(bool penButtonActive)
 {
-    if (state_->mouseSwitched || QApplication::activePopupWidget() || QApplication::activeModalWidget())
+    if (QApplication::activePopupWidget() || QApplication::activeModalWidget())
         return;
+    if (state_->mouseSwitched) {
+        if (!penButtonActive || state_->mouseButtons)
+            return;
+        state_->mouseSwitched = false;
+        // Qt has not applied the queued tool change yet, but the hook already changed native hit testing.
+        if (state_->penSelected && state_->overlay) {
+            const auto style = GetWindowLongPtrW(state_->overlay, GWL_EXSTYLE);
+            SetWindowLongPtrW(state_->overlay, GWL_EXSTYLE, style & ~WS_EX_TRANSPARENT);
+        }
+    }
     if (state_->cursorPending) {
         ++state_->revision;
         state_->cursorPending = false;

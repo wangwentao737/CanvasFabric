@@ -11,6 +11,7 @@
 namespace canvasfabric {
 
 struct PenSample;
+struct DigitizerSample;
 
 class DesktopPenSwitch final : public QObject {
 public:
@@ -37,10 +38,11 @@ private:
     static LRESULT CALLBACK observeMouse(int code, WPARAM type, LPARAM data);
     void mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event);
     void selectCursor(DWORD deferMs);
-    void selectPen();
+    void selectPen(bool penButtonActive = false);
     void syncCursor();
     bool updateRawRegistration(bool wanted);
     void trackPenPosition(const PenSample &sample);
+    void handleDigitizerSample(HANDLE device, const DigitizerSample &sample, const DigitizerSample *before);
 
     SwitchTool switchTool_;
     std::function<void(const QString &)> rawDiagnostic_;
