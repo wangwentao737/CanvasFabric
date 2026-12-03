@@ -53,7 +53,8 @@ public:
     PenInput();
     ~PenInput() override;
 
-    void attach(QWidget &surface, Handler handler, DiagnosticHandler diagnostic = {}, bool drawOwnCursor = false);
+    void attach(QWidget &surface, Handler handler, DiagnosticHandler diagnostic = {}, bool drawOwnCursor = false,
+                std::function<void()> dismissPopupOnExternalPenPress = {});
     void detach(QWidget &surface);
     void setDiagnosticHandler(DiagnosticHandler handler);
     bool diagnosticsEnabled() const { return bool(diagnostic_); }
@@ -67,6 +68,7 @@ private:
         QPointer<QWidget> surface;
         Handler handler;
         DiagnosticHandler diagnostic;
+        std::function<void()> dismissPopupOnExternalPenPress;
         bool suppressRightRelease = false;
     };
 

@@ -85,7 +85,7 @@
     <header>
       <h1>凡画 S1 Pro 复测清单</h1>
       <p>满足通过条件后勾选。失败或暂时测不了的项目留空，并在页底记下结果。</p>
-      <p class="path">本轮各项使用 <code id="test-build">dist/pen-menu-toggle/CanvasFabric/bin/CanvasFabric.exe</code>。使用便携包时，在解压目录进入 <code>bin</code> 启动。先测试用笔再次关闭底部菜单，随后核对笔迹跳位和侧键轻压。</p>
+      <p class="path">本轮各项使用 <code id="test-build">dist/menu-pen-preview/CanvasFabric/bin/CanvasFabric.exe</code>。使用便携包时，在解压目录进入 <code>bin</code> 启动。先测菜单内外的笔尖标记、点外关闭，以及屏幕批注的侧键套索。</p>
       <div class="status">
         <output id="progress" aria-live="polite"></output>
         <small id="storage-status"></small>
@@ -125,6 +125,7 @@
       <label class="item"><input id="lasso-copy" type="checkbox"><span><strong>白板 · 用笔操作套索菜单</strong><small>按住框选侧键画凹形套索，确认凹口外的墨迹保持原样。松键后用笔点「复制」，换页粘贴并编辑副本，原页保持原样。</small></span></label>
       <label class="item"><input id="pen-mode-selection-buttons" type="checkbox"><span><strong>笔模式 · 用笔点击选区菜单</strong><small>白板和屏幕批注分别试一次。用鼠标移动后换笔框选，用笔点击「复制」或「删除」。抬笔完成操作，框外笔迹保持原样。</small></span></label>
       <label class="item"><input id="annotation-selection" type="checkbox"><span><strong>屏幕批注 · 拖动选区后操作原窗口</strong><small>先在编辑器选中文字，再用笔框选、拖动批注。编辑器保留选择和焦点。随后用鼠标拖选文字并键入，批注选区和笔迹应保留。</small></span></label>
+      <label class="item"><input id="annotation-side-lasso-outline" type="checkbox"><span><strong>屏幕批注 · 侧键拖动时能看到套索</strong><small>在浅色和深色窗口上各画几条批注。按住框选侧键拖动，看看抬笔前的轮廓是否清楚。选中一条后，从已选区域内起笔再画一次不同的套索。</small></span></label>
     </fieldset>
 
     <fieldset>
@@ -140,7 +141,7 @@
     <fieldset>
       <legend>工具栏和选项菜单</legend>
       <p>用同一验收版，在白板和屏幕批注各试一轮。</p>
-      <label class="item"><input id="pen-toggle-open-menu" type="checkbox"><span><strong>用笔再点同一按钮关闭菜单</strong><small>用笔打开画笔、橡皮或框选菜单。用笔再次点打开菜单的同一按钮，抬笔后菜单应关闭，当前工具保持。重新点开后仍可选择菜单内的选项。</small></span></label>
+      <label class="item"><input id="pen-dismiss-outside-menu" type="checkbox"><span><strong>二级菜单内外都有笔尖标记，点外关闭</strong><small>用笔打开画笔、橡皮或框选菜单，悬停从菜单扫到画布、浮条，再返回，观察笔尖位置。用笔点远处画布、其他工具按钮或原按钮，各试一次。菜单应关闭，画布无墨迹，当前工具保持。重开后仍可点选选项。</small></span></label>
       <label class="item"><input id="tool-controls-activation" type="checkbox"><span><strong>首次点击启用，再点打开选项</strong><small>分别用笔和鼠标测试画笔、橡皮、框选。先切到其他工具，再返回本组，第一次只启用该组，第二次才弹出菜单。</small></span></label>
       <label class="item"><input id="tool-controls-options" type="checkbox"><span><strong>恢复上次选项，擦除范围实际生效</strong><small>切换直线和画笔、整笔擦和局部擦、自由套索和矩形框选，离开再返回时应恢复该组上次选项。局部擦时调整半径，对照擦头和切口宽度。</small></span></label>
       <label class="item"><input id="tool-controls-colors" type="checkbox"><span><strong>可在画笔菜单选常用色、改自定义色</strong><small>检查常用色和自定义色应用到新笔迹。关闭并重开应用后试用保存的自定义色。</small></span></label>

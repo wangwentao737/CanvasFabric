@@ -78,6 +78,7 @@ public:
     void setSelectionColor(const QColor &color);
     void resetPenState();
     void clearPenCursor(bool keepSystemHidden = false);
+    void previewPopupPen(QPointF local);
     void penFromToolbar(const PenSample &sample);
     void connectNativeInput(bool enabled);
     void resizeDesktopPage(QSize size);
@@ -159,7 +160,7 @@ private:
     void setPenCursor(QPointF position, Tool tool);
     QRect penCursorBounds() const;
     void touch(QTouchEvent &event);
-    void start(Source source, QPointF local, std::optional<qreal> pressure, Tool tool);
+    void start(Source source, QPointF local, std::optional<qreal> pressure, Tool tool, bool startNewSelection = false);
     void move(QPointF local, std::optional<qreal> pressure);
     void finish(QPointF local, bool includeEndpoint = true);
     void cancel();

@@ -489,6 +489,14 @@ void BoardCanvas::setPenCursor(QPointF position, Tool tool)
     update(QRegion(previous).united(penCursorBounds()));
 }
 
+void BoardCanvas::previewPopupPen(QPointF local)
+{
+    if (QRectF(rect()).contains(local))
+        setPenCursor(local, Tool::Pen);
+    else
+        clearPenCursor();
+}
+
 void BoardCanvas::connectNativeInput(bool enabled)
 {
     if (enabled)
@@ -730,23 +738,31 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
     }
 
     const QColor selectionColor(29, 137, 172);
-    const QPen dashed(selectionColor, 1, Qt::DashLine);
+    const auto selectionOutline = [&](const QPainterPath &path) {
+        painter.setBrush(Qt::NoBrush);
+        if (desktop_) {
+            painter.setPen(QPen(Qt::white, 4));
+            painter.drawPath(path);
+        }
+        painter.setPen(QPen(selectionColor, desktop_ ? 2 : 1, Qt::DashLine));
+        painter.drawPath(path);
+    };
     if (gesture_.action == Action::Select) {
         painter.resetTransform();
-        painter.setPen(dashed);
-        painter.setBrush(QColor(29, 137, 172, 32));
-        painter.drawPath(transform().map(marquee(gesture_)));
+        const auto path = view.map(marquee(gesture_));
+        painter.fillPath(path, QColor(29, 137, 172, 32));
+        selectionOutline(path);
     } else if (hasSelection() && (!desktop_ || desktopCapture_)) {
         painter.resetTransform();
         const auto bounds = visibleSelection();
-        painter.setPen(dashed);
-        painter.setBrush(Qt::NoBrush);
+        QPainterPath outline;
         if (selectionPath_.isEmpty()) {
-            painter.drawRect(bounds);
+            outline.addRect(bounds);
         } else {
             const auto viewPath = selectionTransform(gesture_.scale, gesture_.anchor, gesture_.move).map(selectionPath_);
-            painter.drawPath(transform().map(viewPath));
+            outline = view.map(viewPath);
         }
+        selectionOutline(outline);
         painter.setPen(Qt::NoPen);
         painter.setBrush(selectionColor);
         painter.drawRoundedRect(scaleHandle(bounds), 2, 2);
@@ -923,12 +939,13 @@ void BoardCanvas::tracePenRoute(const PenSample &sample, PenPhase phase, QPointF
     };
     input_.recordCanvasDiagnostic(QStringLiteral("%1 · %2 · 笔#%3 · %4→%5 · %6 · 侧键 %7"
         " · 压力 %8／原始归一化 %9 · 输入屏幕像素 (%10, %11) · 映射画布坐标 (%12, %13)"
-        " · 笔尖标记 %14 · 画布隐藏系统光标 %15 · 擦除手势 %16")
+        " · 笔尖标记 %14 · 画布隐藏系统光标 %15 · 擦除手势 %16 · 框选手势 %17 · 选中 %18")
         .arg(desktop_ ? QStringLiteral("屏幕批注") : QStringLiteral("独立白板"), route)
         .arg(sample.pointer).arg(penPhaseText(sample.phase), penPhaseText(phase)).arg(toolName(tool))
         .arg(penSignalList(sample.signalsHeld)).arg(pressure(sample.pressure), pressure(sample.rawPressure))
         .arg(sample.screenPixels.x()).arg(sample.screenPixels.y()).arg(position.x()).arg(position.y())
-        .arg(penCursor_.has_value()).arg(cursor().shape() == Qt::BlankCursor).arg(gesture_.action == Action::Erase));
+        .arg(penCursor_.has_value()).arg(cursor().shape() == Qt::BlankCursor).arg(gesture_.action == Action::Erase)
+        .arg(gesture_.action == Action::Select).arg(selection_.size()));
 }
 
 void BoardCanvas::penFromToolbar(const PenSample &sample)
@@ -1023,9 +1040,8 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
         return;
     const bool popupActive = QApplication::activePopupWidget();
     if (popupActive || QApplication::activeModalWidget()) {
-        if (popupActive && penToolbar)
-            penToolbar(sample);
-        clearPenCursor();
+        if (!popupActive || !penToolbar || !penToolbar(sample))
+            clearPenCursor();
         return;
     }
     const auto priorTool = visibleTool();
@@ -1043,6 +1059,8 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
     }
     state.held = relevant;
     const auto currentTool = tool_ == Tool::Cursor ? Tool::Cursor : visibleTool();
+    const bool newSideSelection = state.temporary == currentTool
+        && (currentTool == Tool::Lasso || currentTool == Tool::RectangleSelection);
     const bool eraserPressed = !previousTemporary && state.temporary == Tool::PointEraser
         && currentTool == Tool::PointEraser;
     const bool sideEraser = state.temporary == Tool::PointEraser || previousTemporary == Tool::PointEraser
@@ -1059,7 +1077,7 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
         tracePenRoute(sample, phase, position, currentTool, fromToolbar ? u"原生浮条→工具栏" : u"底部工具栏");
         return;
     }
-    auto *button = selectionButtonAt(position);
+    auto *button = newSideSelection ? nullptr : selectionButtonAt(position);
     const bool pressureChanged = (phase == PenPhase::Down || phase == PenPhase::Move)
         && pressureEffective_ != sample.pressure.has_value();
     if (pressureChanged)
@@ -1101,7 +1119,7 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
         suppressPenUntilUp_ = false;
         if (!desktop_)
             setFocus(Qt::MouseFocusReason);
-        start(Source::Pen, position, sample.pressure, currentTool);
+        start(Source::Pen, position, sample.pressure, currentTool, newSideSelection);
     } else if (penPointer_ == sample.pointer && (phase == PenPhase::Move || phase == PenPhase::Down)) {
         if (eraserPressed && (gesture_.source == Source::Pen || suppressPenUntilUp_)) {
             finish(position, sample.phase == PenPhase::Move);
@@ -1113,7 +1131,7 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
                 suppressPenUntilUp_ = true;
             } else if (!previousTemporary && state.temporary) {
                 finish(position);
-                start(Source::Pen, position, sample.pressure, currentTool);
+                start(Source::Pen, position, sample.pressure, currentTool, newSideSelection);
             } else {
                 move(position, sample.pressure);
             }
@@ -1191,7 +1209,7 @@ void BoardCanvas::touch(QTouchEvent &event)
         move(fingers.first().position(), {});
 }
 
-void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> pressure, Tool tool)
+void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> pressure, Tool tool, bool startNewSelection)
 {
     if (gesture_.source != Source::None || tool == Tool::Cursor)
         return;
@@ -1204,10 +1222,10 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
     const bool eraser = tool == Tool::WholeEraser || tool == Tool::PointEraser;
     const auto selectedBounds = hadSelection ? visibleSelection() : QRectF{};
     QRectF inkDirty;
-    if (!eraser && hadSelection && scaleHandle(selectedBounds).adjusted(-3, -3, 3, 3).contains(local)) {
+    if (!eraser && !startNewSelection && hadSelection && scaleHandle(selectedBounds).adjusted(-3, -3, 3, 3).contains(local)) {
         gesture_.action = Action::Scale;
         gesture_.anchor = modelPosition(selectedBounds.topLeft());
-    } else if (!eraser && hadSelection
+    } else if (!eraser && !startNewSelection && hadSelection
                && (selectionPath_.isEmpty() ? selectedBounds.contains(local) : selectionPath_.contains(point))) {
         gesture_.action = Action::Move;
     } else if (tool == Tool::RectangleSelection || tool == Tool::Lasso) {

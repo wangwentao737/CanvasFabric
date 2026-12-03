@@ -6,6 +6,7 @@
 #include <QVarLengthArray>
 
 #include <windows.h>
+#include <windowsx.h>
 
 #include <algorithm>
 #include <cmath>
@@ -316,7 +317,8 @@ void PenInput::recordCanvasDiagnostic(const QString &line) const
     }
 }
 
-void PenInput::attach(QWidget &surface, Handler handler, DiagnosticHandler diagnostic, bool drawOwnCursor)
+void PenInput::attach(QWidget &surface, Handler handler, DiagnosticHandler diagnostic, bool drawOwnCursor,
+                      std::function<void()> dismissPopupOnExternalPenPress)
 {
     detach(surface);
     const auto id = static_cast<quintptr>(surface.winId());
@@ -324,7 +326,7 @@ void PenInput::attach(QWidget &surface, Handler handler, DiagnosticHandler diagn
         nativeData_->clearFrames();
         nativeData_->properties.clear();
     }
-    targets_.insert(id, {&surface, std::move(handler), std::move(diagnostic)});
+    targets_.insert(id, {&surface, std::move(handler), std::move(diagnostic), std::move(dismissPopupOnExternalPenPress)});
     const auto window = reinterpret_cast<HWND>(id);
     RegisterPointerDeviceNotifications(window, FALSE);
     if (drawOwnCursor) {
@@ -403,6 +405,15 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
     }
     if (msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST) {
         const bool promoted = isPromotedPenMouse();
+        if (promoted && msg.message == WM_LBUTTONDOWN && target.dismissPopupOnExternalPenPress) {
+            RECT bounds{};
+            POINT point{GET_X_LPARAM(msg.lParam), GET_Y_LPARAM(msg.lParam)};
+            if (GetClientRect(msg.hwnd, &bounds) && !PtInRect(&bounds, point) && ClientToScreen(msg.hwnd, &point)) {
+                const auto hit = reinterpret_cast<quintptr>(WindowFromPoint(point));
+                if (hit && !targets_.contains(hit))
+                    target.dismissPopupOnExternalPenPress();
+            }
+        }
         bool sideKeyRight = false;
         if (msg.message == WM_RBUTTONDOWN || msg.message == WM_RBUTTONDBLCLK) {
             const auto now = GetTickCount();

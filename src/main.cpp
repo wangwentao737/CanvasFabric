@@ -41,6 +41,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <utility>
 
 namespace canvasfabric {
 namespace {
@@ -125,43 +126,114 @@ void openToolOptions(QToolButton &button, QMenu &menu)
     menu.popup(QPoint(x, y));
 }
 
+QLabel *createPenPoint(QWidget *parent, const QString &name)
+{
+    auto *point = new QLabel(parent);
+    point->setObjectName(name);
+    point->setAttribute(Qt::WA_TransparentForMouseEvents);
+    point->setFixedSize(8, 8);
+    point->setStyleSheet(QStringLiteral("background: #17383b; border: 2px solid white; border-radius: 4px;"));
+    point->hide();
+    return point;
+}
+
+void movePenPoint(QLabel &indicator, QPointF position)
+{
+    indicator.move(position.toPoint() - QPoint(4, 4));
+    if (indicator.isHidden()) {
+        indicator.raise();
+        indicator.show();
+    }
+}
+
 class ShelfMenu final : public QMenu {
 public:
     ShelfMenu(PenInput &input, QToolButton *owner) : QMenu(owner), input_(input), opener_(owner)
     {
+        penPoint_ = createPenPoint(this, QStringLiteral("menuPenPointer"));
         connect(this, &QMenu::aboutToShow, this, [this] {
-            input_.attach(*this, [this](const PenSample &sample) { penSample(sample); }, {}, true);
+            input_.attach(*this, [this](const PenSample &sample) { receivePen(sample); }, {}, true,
+                [this] { QTimer::singleShot(0, this, [this] { hide(); }); });
         });
         connect(this, &QMenu::aboutToHide, this, [this] {
             clearPenPress();
+            clearPenFeedback();
             input_.detach(*this);
         });
     }
 
-    ~ShelfMenu() override { input_.detach(*this); }
-
-    bool penOnOpener(const PenSample &sample, const QWidget *shelf = nullptr)
+    ~ShelfMenu() override
     {
-        if (!isVisible() || !opener_ || (shelf && opener_->window() != shelf))
+        outsidePen = {};
+        restoreCursors = {};
+        input_.detach(*this);
+    }
+
+    std::function<void(std::optional<QPointF>)> outsidePen;
+    std::function<void()> restoreCursors;
+
+    bool receivePen(const PenSample &sample, const QWidget *shelf = nullptr)
+    {
+        if (!isVisible() || (shelf && (!opener_ || opener_->window() != shelf)))
             return false;
-        auto *window = opener_->window();
-        const auto local = opener_->mapFrom(window, localPenPosition(*window, sample.screenPixels));
-        const bool onOpener = QRectF(opener_->rect()).contains(local);
+        if (sample.historical && sample.phase == PenPhase::Hover)
+            return true;
+        if (sample.phase == PenPhase::Cancel) {
+            if (pressedPointer_ == sample.pointer || closingPointer_ == sample.pointer)
+                clearPenPress();
+            clearPenFeedback();
+            return true;
+        }
+        const auto local = localPenPosition(*this, sample.screenPixels);
+        const bool inside = QRectF(rect()).contains(local);
+        penPointActive_ = true;
+        if (cursor().shape() != Qt::BlankCursor)
+            setCursor(Qt::BlankCursor);
+        if (inside)
+            movePenPoint(*penPoint_, local);
+        else
+            penPoint_->hide();
+        if (outsidePen)
+            outsidePen(inside ? std::nullopt : std::optional<QPointF>{sample.screenPixels});
+
         if (closingPointer_ && closingPointer_ == sample.pointer) {
-            if (sample.phase == PenPhase::Cancel || sample.phase == PenPhase::Up)
+            if (sample.phase == PenPhase::Up) {
                 closingPointer_ = 0;
-            if (sample.phase == PenPhase::Up && onOpener)
-                QTimer::singleShot(0, this, [this] { hide(); });
-            return true;
-        }
-        if (!pressedPointer_ && !closingPointer_ && onOpener && sample.phase == PenPhase::Down) {
+                if (!inside)
+                    QTimer::singleShot(0, this, [this] { hide(); });
+            }
+        } else if (!inside && !pressedPointer_ && !closingPointer_ && sample.phase == PenPhase::Down) {
             closingPointer_ = sample.pointer;
-            return true;
+        } else {
+            handleMenuItem(sample, local.toPoint());
         }
-        return false;
+        return true;
+    }
+
+protected:
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        clearPenFeedback();
+        QMenu::mouseMoveEvent(event);
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        clearPenFeedback();
+        QMenu::mousePressEvent(event);
     }
 
 private:
+    void clearPenFeedback()
+    {
+        if (!std::exchange(penPointActive_, false))
+            return;
+        penPoint_->hide();
+        unsetCursor();
+        if (restoreCursors)
+            restoreCursors();
+    }
+
     void clearPenPress()
     {
         if (pressedButton_)
@@ -172,16 +244,8 @@ private:
         closingPointer_ = 0;
     }
 
-    void penSample(const PenSample &sample)
+    void handleMenuItem(const PenSample &sample, QPoint point)
     {
-        if (penOnOpener(sample))
-            return;
-        if (sample.phase == PenPhase::Cancel) {
-            if (pressedPointer_ == sample.pointer)
-                clearPenPress();
-            return;
-        }
-        const auto point = sample.local.toPoint();
         auto *button = qobject_cast<QToolButton *>(childAt(point));
         if (button && !button->isEnabled())
             button = nullptr;
@@ -221,6 +285,8 @@ private:
 
     PenInput &input_;
     QPointer<QToolButton> opener_;
+    QLabel *penPoint_ = nullptr;
+    bool penPointActive_ = false;
     QPointer<QAction> pressed_;
     QPointer<QToolButton> pressedButton_;
     quint32 pressedPointer_ = 0;
@@ -237,12 +303,7 @@ public:
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_ShowWithoutActivating);
         setWindowOpacity(ToolbarOpacity);
-        penMarker_ = new QLabel(this);
-        penMarker_->setObjectName(QStringLiteral("shelfPenPointer"));
-        penMarker_->setAttribute(Qt::WA_TransparentForMouseEvents);
-        penMarker_->setFixedSize(8, 8);
-        penMarker_->setStyleSheet(QStringLiteral("background: #17383b; border: 2px solid white; border-radius: 4px;"));
-        penMarker_->hide();
+        penMarker_ = createPenPoint(this, QStringLiteral("shelfPenPointer"));
         input_.attach(*this, [this](const PenSample &sample) {
             if (nativePenSample)
                 nativePenSample(sample);
@@ -265,18 +326,29 @@ public:
         updatePenCursor();
     }
 
-    void clearPenTracking()
+    void clearPenTracking(bool keepSystemHidden = false)
     {
-        nativePenPresent_ = false;
+        nativePenPresent_ = keepSystemHidden;
         penMarker_->hide();
         updatePenCursor();
+    }
+
+    bool previewPopupPen(QPointF local)
+    {
+        const bool onTool = penControlAt(local) || hitDragHandle(local);
+        if (onTool)
+            movePenPoint(*penMarker_, local);
+        else
+            penMarker_->hide();
+        updatePenCursor();
+        return onTool;
     }
 
     bool penSample(const PenSample &sample, QPointF point)
     {
         if (auto *popup = QApplication::activePopupWidget()) {
             auto *menu = dynamic_cast<ShelfMenu *>(popup);
-            return menu && menu->penOnOpener(sample, this);
+            return menu && menu->receivePen(sample, this);
         }
         if (sample.phase == PenPhase::Cancel) {
             penMarker_->hide();
@@ -300,11 +372,7 @@ public:
         auto *control = penControlAt(point);
         const bool onHandle = hitDragHandle(point);
         if (control || onHandle) {
-            penMarker_->move(point.toPoint() - QPoint(4, 4));
-            if (penMarker_->isHidden()) {
-                penMarker_->raise();
-                penMarker_->show();
-            }
+            movePenPoint(*penMarker_, point);
         } else {
             penMarker_->hide();
         }
@@ -745,6 +813,24 @@ private:
         };
         const auto createMenu = [this](QToolButton *button) {
             auto *menu = new ShelfMenu(input_, button);
+            menu->outsidePen = [this](std::optional<QPointF> screen) {
+                auto &surface = canvas();
+                auto &toolbar = activeShelf();
+                if (!screen) {
+                    toolbar.clearPenTracking(true);
+                    surface.clearPenCursor(true);
+                    return;
+                }
+                toolbar.setNativePenPresence(true);
+                if (toolbar.previewPopupPen(localPenPosition(toolbar, *screen)))
+                    surface.clearPenCursor(true);
+                else
+                    surface.previewPopupPen(localPenPosition(surface, *screen));
+            };
+            menu->restoreCursors = [this] {
+                canvas().clearPenCursor();
+                activeShelf().clearPenTracking();
+            };
             connect(menu, &QMenu::aboutToShow, this, [this] {
                 canvas().clearPenCursor();
                 activeShelf().clearPenTracking();

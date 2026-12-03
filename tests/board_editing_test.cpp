@@ -13,6 +13,59 @@ namespace canvasfabric {
 
 class BoardEditingTest {
 public:
+    static bool sideLassoShowsPreviewInsideExistingSelection(PenInput &pen)
+    {
+        BoardCanvas canvas(pen, nullptr, true);
+        canvas.resize(640, 360);
+        BoardDocument document;
+        auto &page = document.pages.first();
+        page.size = canvas.size();
+        page.background = Qt::transparent;
+        BoardObject line;
+        line.brush = {4, 4, 1};
+        line.points = {{QPointF(220, 170), {}}, {QPointF(360, 170), {}}};
+        page.objects = {line};
+        canvas.setDocument(document);
+        canvas.setDesktopCapture(true);
+        canvas.show();
+        QCoreApplication::processEvents();
+
+        PenSample sample;
+        sample.device = 1;
+        sample.deviceKey = QUuid::createUuid().toString();
+        sample.pointer = 35;
+        const auto send = [&](PenPhase phase, QPointF local, quint32 held = Barrel) {
+            sample.phase = phase;
+            sample.local = local;
+            sample.signalsHeld = held;
+            canvas.onPen(sample);
+        };
+        send(PenPhase::Down, {170, 120});
+        send(PenPhase::Move, {410, 120});
+        send(PenPhase::Move, {410, 270});
+        send(PenPhase::Move, {170, 270});
+        send(PenPhase::Up, {170, 120}, 0);
+        if (!canvas.hasSelection())
+            return false;
+
+        const QPointF previewPoint(280, 220);
+        const auto before = canvas.grab();
+        const auto pixel = (previewPoint * before.devicePixelRatio()).toPoint();
+        if (before.toImage().pixelColor(pixel).alpha() > 10)
+            return false;
+
+        send(PenPhase::Down, {280, 170});
+        send(PenPhase::Move, {280, 260});
+        send(PenPhase::Move, {410, 260});
+        if (canvas.gesture_.action != BoardCanvas::Action::Select || canvas.canUndo())
+            return false;
+        const auto preview = canvas.grab().toImage();
+        if (preview.pixelColor(pixel).alpha() < 245)
+            return false;
+        send(PenPhase::Up, {410, 145}, 0);
+        return !canvas.hasSelection() && !canvas.canUndo() && canvas.page().objects.first().id == line.id;
+    }
+
     static bool briefFansjoySignalLossKeepsOneErase(PenInput &pen)
     {
         for (const bool desktop : {false, true}) {
@@ -620,6 +673,7 @@ int main(int argc, char **argv)
     const bool longStrokePassed = longStrokePreviewMatchesCommittedInk(pen);
     const bool committedErasePassed = eraseCacheMatchesReopenedProjectAndPng(pen);
     const bool desktopResizePassed = desktopResizeRetainsInkHistory(pen);
+    const bool sideLassoPreviewPassed = BoardEditingTest::sideLassoShowsPreviewInsideExistingSelection(pen);
     if (!lassoPassed)
         qCritical("Lasso selection included the surrounding rectangle or failed to select the enclosed ink.");
     if (!eraserPassed)
@@ -644,6 +698,8 @@ int main(int argc, char **argv)
         qCritical("Cached local erasing differed from reopened or exported ink.");
     if (!desktopResizePassed)
         qCritical("Changing the desktop viewport discarded undo history or changed committed ink.");
+    if (!sideLassoPreviewPassed)
+        qCritical("The desktop side lasso did not show a high-contrast preview or moved a previous selection.");
     return lassoPassed && eraserPassed && intermittentSidePassed && recordedEraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
-        && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed ? 0 : 1;
+        && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed && sideLassoPreviewPassed ? 0 : 1;
 }
