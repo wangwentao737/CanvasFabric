@@ -30,6 +30,7 @@ add_library(canvasfabric_board STATIC
     src/board_document.h
     src/board_export.cpp
     src/board_export.h
+    src/dialog_style.h
     src/pen_settings.cpp
     src/pen_settings.h
 )

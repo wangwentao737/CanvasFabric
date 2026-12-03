@@ -1,12 +1,13 @@
 #include "board_export.h"
+#include "dialog_style.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QFileDialog>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLinearGradient>
 #include <QMessageBox>
 #include <QPageLayout>
 #include <QPainter>
@@ -160,7 +161,13 @@ protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
-        painter.fillRect(rect(), QColor(218, 226, 233));
+        painter.setRenderHint(QPainter::Antialiasing);
+        QLinearGradient surface(0, 0, width(), height());
+        surface.setColorAt(0, QColor(224, 234, 245));
+        surface.setColorAt(1, QColor(210, 222, 236));
+        painter.setPen(QColor(197, 213, 231));
+        painter.setBrush(surface);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 17, 17);
         if (tiles_.isEmpty())
             return;
         const qreal scale = std::min((width() - 36) / sheet_.sizeMm.width(),
@@ -169,7 +176,7 @@ protected:
             return;
         const auto size = sheet_.sizeMm * scale;
         const QRectF paper(QPointF((width() - size.width()) / 2, (height() - size.height()) / 2), size);
-        painter.fillRect(paper.translated(3, 3), QColor(177, 187, 196));
+        painter.fillRect(paper.translated(3, 4), QColor(154, 173, 195, 106));
         painter.fillRect(paper, Qt::white);
         const qreal margin = MarginMm * scale;
         drawContent(painter, paper.adjusted(margin, margin, -margin, -margin), sheet_, tiles_);
@@ -191,46 +198,63 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     const bool desktop = tiles.at(currentPage).desktop;
     QDialog dialog(parent);
     dialog.setWindowTitle(QStringLiteral("导出单页 PDF"));
-    dialog.resize(720, 640);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *options = new QHBoxLayout;
-    layout->addLayout(options);
+    styleCanvasDialog(dialog, QSize(875, 620));
+    auto *layout = canvasDialogLayout(dialog, dialog.windowTitle(),
+        desktop ? QStringLiteral("可只保存墨迹，也可把桌面背景一并导出。")
+                : QStringLiteral("当前板页或全部板页均排入一张 A4 纸。"));
+    auto *body = new QHBoxLayout;
+    body->setSpacing(12);
+    layout->addLayout(body, 1);
     auto *preview = new PaperPreview;
     preview->setMinimumSize(350, 320);
-    layout->addWidget(preview, 1);
-    auto *summary = new QLabel;
-    layout->addWidget(summary);
+    body->addWidget(preview, 1);
+    auto *optionsCard = new QFrame(&dialog);
+    optionsCard->setObjectName(QStringLiteral("dialogCard"));
+    optionsCard->setMinimumWidth(205);
+    optionsCard->setMaximumWidth(245);
+    auto *options = new QVBoxLayout(optionsCard);
+    options->setContentsMargins(15, 14, 15, 14);
+    options->setSpacing(10);
+    body->addWidget(optionsCard);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
     buttons->button(QDialogButtonBox::Save)->setText(QStringLiteral("保存 PDF…"));
     buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
     layout->addWidget(buttons);
 
-    auto *range = new QComboBox;
+    auto *range = new CanvasComboBox(optionsCard);
     range->addItem(QStringLiteral("当前板页"));
     range->addItem(QStringLiteral("全部板页合为一页"));
-    auto *background = new QCheckBox(QStringLiteral("包含当前屏幕背景"));
-    auto *retry = new QPushButton(QStringLiteral("重新捕获"));
-    auto *color = new QComboBox;
+    auto *background = new QCheckBox(QStringLiteral("包含当前屏幕背景"), optionsCard);
+    auto *retry = new QPushButton(QStringLiteral("重新捕获"), optionsCard);
+    auto *color = new CanvasComboBox(optionsCard);
     color->addItem(QStringLiteral("浅色底"), QColor(Qt::white));
     color->addItem(QStringLiteral("深色底"), QColor(24, 29, 35));
+    auto *optionTitle = new QLabel(desktop ? QStringLiteral("背景选项") : QStringLiteral("导出范围"), optionsCard);
+    optionTitle->setObjectName(QStringLiteral("dialogSection"));
+    options->addWidget(optionTitle);
     if (desktop) {
         options->addWidget(background);
         options->addWidget(retry);
+        auto *colorLabel = new QLabel(QStringLiteral("纯墨迹底色"), optionsCard);
+        colorLabel->setObjectName(QStringLiteral("dialogHint"));
+        options->addWidget(colorLabel);
         options->addWidget(color);
         background->setEnabled(static_cast<bool>(captureBackground));
     } else {
         options->addWidget(range);
     }
-    options->addStretch();
     range->setVisible(!desktop);
     background->setVisible(desktop);
     retry->setVisible(desktop);
     color->setVisible(desktop);
-    for (auto *widget : {static_cast<QWidget *>(range), static_cast<QWidget *>(background),
-                         static_cast<QWidget *>(retry), static_cast<QWidget *>(color)}) {
-        if (!widget->parent())
-            widget->setParent(&dialog);
-    }
+    auto *summaryTitle = new QLabel(QStringLiteral("输出规格"), optionsCard);
+    summaryTitle->setObjectName(QStringLiteral("dialogSection"));
+    options->addWidget(summaryTitle);
+    auto *summary = new QLabel(optionsCard);
+    summary->setObjectName(QStringLiteral("dialogHint"));
+    summary->setWordWrap(true);
+    options->addWidget(summary);
+    options->addStretch();
 
     QImage backdrop;
     QList<ExportTile> output;
@@ -251,7 +275,7 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
         const auto scope = desktop ? QStringLiteral("屏幕批注")
             : range->currentIndex() == 1 ? QStringLiteral("第 1～%1 板页").arg(tiles.size())
                                          : QStringLiteral("第 %1 板页").arg(currentPage + 1);
-        summary->setText(QStringLiteral("A4 %1 · %2 · 1 页 · 四边 10 mm · 最小缩放 %3%")
+        summary->setText(QStringLiteral("A4 %1 · 1 页\n%2\n四边留白 10 mm\n最小缩放 %3%")
             .arg(sheet.orientation == QPageLayout::Portrait ? QStringLiteral("纵向") : QStringLiteral("横向"), scope)
             .arg(sheet.smallestScale * 96.0 / 25.4 * 100, 0, 'f', 1));
         preview->updatePreview(sheet, output);
@@ -279,8 +303,8 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     QObject::connect(color, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        auto path = QFileDialog::getSaveFileName(&dialog, QStringLiteral("保存单页 PDF"),
-                                                  QStringLiteral("CanvasFabric.pdf"), QStringLiteral("PDF (*.pdf)"));
+        auto path = chooseCanvasFile(&dialog, QStringLiteral("保存单页 PDF"), QStringLiteral("CanvasFabric.pdf"),
+                                     QStringLiteral("PDF (*.pdf)"), QFileDialog::AcceptSave, QStringLiteral("pdf"));
         if (path.isEmpty())
             return;
         if (!path.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive))

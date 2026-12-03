@@ -13,6 +13,43 @@ namespace canvasfabric {
 
 class BoardEditingTest {
 public:
+    static bool desktopSideEraserClearsLaserWithoutErasingInk(PenInput &pen)
+    {
+        BoardCanvas canvas(pen, nullptr, true);
+        canvas.resize(640, 360);
+        BoardDocument document;
+        auto &page = document.pages.first();
+        page.size = canvas.size();
+        page.background = Qt::transparent;
+        BoardObject original;
+        original.points = {{QPointF(100, 80), {}}, {QPointF(400, 80), {}}};
+        page.objects = {original};
+        canvas.setDocument(document);
+        canvas.setMode(InputMode::Pen);
+        canvas.setTool(Tool::Laser);
+
+        PenSample sample;
+        sample.device = 1;
+        sample.deviceKey = QUuid::createUuid().toString();
+        sample.pointer = 35;
+        const auto send = [&](PenPhase phase, QPointF point, quint32 switches = 0) {
+            sample.phase = phase;
+            sample.local = point;
+            sample.signalsHeld = switches;
+            sample.pressure = phase == PenPhase::Hover ? 0.0 : 0.25;
+            sample.rawPressure = sample.pressure;
+            canvas.onPen(sample);
+        };
+        send(PenPhase::Down, {160, 80});
+        send(PenPhase::Move, {250, 80});
+        send(PenPhase::Up, {250, 80});
+        if (canvas.laserStrokes_.size() != 1 || canvas.modified() || canvas.canUndo())
+            return false;
+        send(PenPhase::Hover, {250, 80}, Eraser);
+        return canvas.laserStrokes_.isEmpty() && canvas.page().objects.size() == 1
+            && canvas.page().objects.first().id == original.id && !canvas.modified();
+    }
+
     static bool sideLassoShowsPreviewInsideExistingSelection(PenInput &pen)
     {
         BoardCanvas canvas(pen, nullptr, true);
@@ -351,6 +388,52 @@ void drag(BoardCanvas &canvas, QPoint start, std::initializer_list<QPoint> middl
     QTest::mouseRelease(&canvas, Qt::LeftButton, {}, end);
 }
 
+bool laserTrailsFadeAndStayOutOfProjects(PenInput &pen)
+{
+    BoardCanvas canvas(pen);
+    canvas.resize(640, 360);
+    BoardDocument original;
+    original.pages[0].size = canvas.size();
+    BoardObject ink;
+    ink.points = {{QPointF(90, 65), {}}, {QPointF(370, 65), {}}};
+    original.pages[0].objects = {ink};
+    canvas.setDocument(original);
+    canvas.show();
+    QCoreApplication::processEvents();
+    const auto before = canvas.grab().toImage();
+
+    canvas.setTool(Tool::Laser);
+    drag(canvas, {160, 155}, {{230, 155}}, {315, 155});
+    const auto marked = canvas.grab();
+    const auto point = (QPointF(240, 155) * marked.devicePixelRatio()).toPoint();
+    if (marked.toImage().pixelColor(point) != DefaultLaserColor || canvas.modified()
+        || canvas.canUndo() || canvas.page().objects.size() != 1)
+        return false;
+
+    QTemporaryDir files;
+    QString error;
+    if (!files.isValid())
+        return false;
+    const auto project = files.filePath(QStringLiteral("lecture.canvasfabric"));
+    const auto image = files.filePath(QStringLiteral("lecture.png"));
+    if (!saveBoard(project, canvas.document(), error) || !savePng(image, {canvas.page()}, error))
+        return false;
+    const auto reopened = openBoard(project, error);
+    if (!reopened || reopened->pages[0].objects.size() != 1 || reopened->pages[0].objects.first().id != ink.id
+        || QImage(image).pixelColor(240, 155) != canvas.page().background)
+        return false;
+    if (!QTest::qWaitFor([&] { return canvas.grab().toImage() == before; }, 2600))
+        return false;
+
+    QTest::mouseClick(&canvas, Qt::LeftButton, {}, QPoint(165, 190));
+    canvas.setLaserColor(Qt::black);
+    drag(canvas, {185, 215}, {{235, 215}}, {300, 215});
+    if (canvas.grab().toImage() == before)
+        return false;
+    canvas.setTool(Tool::PointEraser);
+    return canvas.grab().toImage() == before && canvas.page().objects.size() == 1 && !canvas.canUndo();
+}
+
 bool lassoExcludesInkOutsideItsOutline(PenInput &pen)
 {
     BoardCanvas canvas(pen);
@@ -674,6 +757,8 @@ int main(int argc, char **argv)
     const bool committedErasePassed = eraseCacheMatchesReopenedProjectAndPng(pen);
     const bool desktopResizePassed = desktopResizeRetainsInkHistory(pen);
     const bool sideLassoPreviewPassed = BoardEditingTest::sideLassoShowsPreviewInsideExistingSelection(pen);
+    const bool laserFadePassed = laserTrailsFadeAndStayOutOfProjects(pen);
+    const bool laserSideErasePassed = BoardEditingTest::desktopSideEraserClearsLaserWithoutErasingInk(pen);
     if (!lassoPassed)
         qCritical("Lasso selection included the surrounding rectangle or failed to select the enclosed ink.");
     if (!eraserPassed)
@@ -700,6 +785,11 @@ int main(int argc, char **argv)
         qCritical("Changing the desktop viewport discarded undo history or changed committed ink.");
     if (!sideLassoPreviewPassed)
         qCritical("The desktop side lasso did not show a high-contrast preview or moved a previous selection.");
+    if (!laserFadePassed)
+        qCritical("Laser ink did not render, fade, clear on eraser selection, or stay out of saved content.");
+    if (!laserSideErasePassed)
+        qCritical("The desktop eraser side key failed to clear laser ink independently of board ink.");
     return lassoPassed && eraserPassed && intermittentSidePassed && recordedEraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
-        && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed && sideLassoPreviewPassed ? 0 : 1;
+        && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed && sideLassoPreviewPassed
+        && laserFadePassed && laserSideErasePassed ? 0 : 1;
 }

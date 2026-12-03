@@ -8,6 +8,7 @@
 #include <QRegion>
 #include <QSet>
 #include <QTimer>
+#include <QVariantAnimation>
 #include <QWidget>
 
 #include <functional>
@@ -24,7 +25,8 @@ class QWheelEvent;
 namespace canvasfabric {
 
 enum class InputMode { Hand, Pen };
-enum class Tool { Pen, Line, Rectangle, Ellipse, WholeEraser, PointEraser, RectangleSelection, Lasso, Cursor };
+enum class Tool { Pen, Line, Rectangle, Ellipse, WholeEraser, PointEraser, RectangleSelection, Lasso, Cursor, Laser };
+inline const QColor DefaultLaserColor(230, 44, 65);
 
 struct SideBindings {
     quint32 erase = Eraser;
@@ -64,6 +66,7 @@ public:
     void setPressureCurve(qreal exponent);
     void setEraserRadius(qreal radius);
     void setSwatch(const QColor &color);
+    void setLaserColor(const QColor &color);
     void setBackground(const QColor &color);
     void setPageIndex(int index);
     void appendPage();
@@ -100,7 +103,13 @@ private:
     friend class BoardEditingTest;
 
     enum class Source { None, Mouse, Touch, Pen };
-    enum class Action { None, Draw, Erase, Select, Move, Scale };
+    enum class Action { None, Draw, Erase, Select, Move, Scale, Laser };
+
+    struct LaserStroke {
+        QColor color;
+        QPointF start;
+        QPainterPath path;
+    };
 
     struct Gesture {
         Source source = Source::None;
@@ -166,6 +175,9 @@ private:
     void finish(QPointF local, bool includeEndpoint = true);
     void cancel();
     void clearSelection();
+    void addLaserPoint(QPointF point, bool first);
+    void clearLaserStrokes();
+    QRect laserPaintBounds(QRectF modelBounds) const;
     void select(const Gesture &gesture);
     void commit(BoardDocument document, bool keepInkLayer = false, const QRegion &dirty = {});
     void afterRevision(const QUuid &visiblePage, int fallback);
@@ -193,6 +205,12 @@ private:
     Tool sideSelectionShape_ = Tool::Lasso;
     Brush brush_;
     QColor color_ = QColor(35, 48, 62);
+    QColor laserColor_ = DefaultLaserColor;
+    QList<LaserStroke> laserStrokes_;
+    QRectF laserBounds_;
+    qreal laserOpacity_ = 1;
+    QTimer laserIdleTimer_;
+    QVariantAnimation laserFade_;
     qreal eraserRadius_ = 14;
     qreal zoom_ = 1;
     QPointF pan_;

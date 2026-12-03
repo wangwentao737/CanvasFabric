@@ -38,6 +38,9 @@ constexpr int SideReleaseConfirmationMs = 18;
 constexpr qreal EraserPressPressure = 2.0 / 1024;
 constexpr qreal EraserReleasePressure = 1.0 / 1024;
 constexpr qsizetype StrokeChunkPoints = 64;
+constexpr int LaserIdleMs = 1500;
+constexpr int LaserFadeMs = 350;
+constexpr qreal LaserMoveThreshold = 1;
 const QColor DefaultInk(35, 48, 62);
 const QColor LightInk(249, 250, 251);
 
@@ -55,6 +58,11 @@ ObjectKind drawingKind(Tool tool)
     case Tool::Ellipse: return ObjectKind::Ellipse;
     default: return ObjectKind::Stroke;
     }
+}
+
+bool isEraser(Tool tool)
+{
+    return tool == Tool::PointEraser || tool == Tool::WholeEraser;
 }
 
 QRectF scaleHandle(QRectF bounds)
@@ -114,6 +122,7 @@ QString toolName(Tool tool)
     case Tool::RectangleSelection: return QStringLiteral("矩形框选");
     case Tool::Lasso: return QStringLiteral("自由套索");
     case Tool::Cursor: return QStringLiteral("光标");
+    case Tool::Laser: return QStringLiteral("激光笔");
     }
     return {};
 }
@@ -152,6 +161,19 @@ BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
     sideReleaseTimer_.setSingleShot(true);
     sideReleaseTimer_.setTimerType(Qt::PreciseTimer);
     connect(&sideReleaseTimer_, &QTimer::timeout, this, [this] { resolveSideRelease(false); });
+    laserIdleTimer_.setSingleShot(true);
+    laserIdleTimer_.setTimerType(Qt::PreciseTimer);
+    laserIdleTimer_.setInterval(LaserIdleMs);
+    laserFade_.setDuration(LaserFadeMs);
+    laserFade_.setStartValue(1.0);
+    laserFade_.setEndValue(0.0);
+    connect(&laserIdleTimer_, &QTimer::timeout, &laserFade_, [this] { laserFade_.start(); });
+    connect(&laserFade_, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        laserOpacity_ = value.toReal();
+        if (!laserStrokes_.isEmpty())
+            update(laserPaintBounds(laserBounds_));
+    });
+    connect(&laserFade_, &QVariantAnimation::finished, this, [this] { clearLaserStrokes(); });
     if (desktop) {
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_ShowWithoutActivating);
@@ -223,6 +245,7 @@ void BoardCanvas::setDocument(BoardDocument document)
     if (document.pages.isEmpty())
         return;
     cancel();
+    clearLaserStrokes();
     clearSelection();
     inkLayer_ = {};
     pageIndex_ = 0;
@@ -248,6 +271,8 @@ void BoardCanvas::setMode(InputMode mode)
 void BoardCanvas::setTool(Tool tool)
 {
     cancel();
+    if (isEraser(tool))
+        clearLaserStrokes();
     if (tool_ != tool)
         clearPenCursor();
     tool_ = tool;
@@ -280,6 +305,12 @@ void BoardCanvas::setSwatch(const QColor &color)
         color_ = color;
 }
 
+void BoardCanvas::setLaserColor(const QColor &color)
+{
+    if (color.isValid())
+        laserColor_ = color;
+}
+
 void BoardCanvas::setBackground(const QColor &color)
 {
     if (desktop_ || page().background == color)
@@ -295,6 +326,7 @@ void BoardCanvas::setPageIndex(int index)
     if (index < 0 || index >= document().pages.size() || index == pageIndex_)
         return;
     cancel();
+    clearLaserStrokes();
     clearSelection();
     pageIndex_ = index;
     resetView();
@@ -305,6 +337,7 @@ void BoardCanvas::appendPage()
     if (desktop_)
         return;
     cancel();
+    clearLaserStrokes();
     clearSelection();
     auto document = history_.document();
     BoardPage newPage;
@@ -319,6 +352,7 @@ void BoardCanvas::deletePage()
     if (desktop_ || document().pages.size() <= 1)
         return;
     cancel();
+    clearLaserStrokes();
     clearSelection();
     auto document = history_.document();
     document.pages.removeAt(pageIndex_);
@@ -329,6 +363,7 @@ void BoardCanvas::deletePage()
 
 void BoardCanvas::clearPage()
 {
+    clearLaserStrokes();
     if (page().objects.isEmpty())
         return;
     cancel();
@@ -781,6 +816,32 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
         painter.setBrush(selectionColor);
         painter.drawRoundedRect(scaleHandle(bounds), 2, 2);
     }
+    if (!laserStrokes_.isEmpty()) {
+        painter.save();
+        painter.resetTransform();
+        painter.setOpacity(laserOpacity_);
+        for (const auto &stroke : std::as_const(laserStrokes_)) {
+            auto glow = stroke.color.lightness() < 78 ? QColor(232, 241, 252) : stroke.color;
+            glow.setAlpha(95);
+            const auto path = view.map(stroke.path);
+            const auto point = view.map(stroke.start);
+            const auto paintTrail = [&](qreal width, const QColor &color) {
+                if (path.isEmpty()) {
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(color);
+                    painter.drawEllipse(point, width / 2, width / 2);
+                } else {
+                    painter.setBrush(Qt::NoBrush);
+                    painter.setPen(QPen(color, width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                    painter.drawPath(path);
+                }
+            };
+            paintTrail(12, glow);
+            paintTrail(7, QColor(255, 250, 249, 226));
+            paintTrail(4, stroke.color);
+        }
+        painter.restore();
+    }
     if (penCursor_) {
         painter.resetTransform();
         if (penCursorTool_ == Tool::PointEraser || penCursorTool_ == Tool::WholeEraser) {
@@ -901,7 +962,7 @@ void BoardCanvas::contextMenuEvent(QContextMenuEvent *event)
 
 PenPhase BoardCanvas::eraserPhase(const PenSample &sample, Tool tool, bool eraserPressed, bool sideEraser)
 {
-    const bool eraser = tool == Tool::PointEraser || tool == Tool::WholeEraser;
+    const bool eraser = isEraser(tool);
     const auto force = sample.rawPressure.value_or(sample.pressure.value_or(0));
     const bool hasRawSidePressure = sideEraser && sample.rawPressure.has_value();
     const auto pressPressure = hasRawSidePressure ? RawSideEraserPressPressure : EraserPressPressure;
@@ -1091,6 +1152,8 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
         tracePenRoute(sample, phase, position, currentTool, fromToolbar ? u"原生浮条→工具栏" : u"底部工具栏");
         return;
     }
+    if (eraserPressed)
+        clearLaserStrokes();
     auto *button = newSideSelection ? nullptr : selectionButtonAt(position);
     const bool pressureChanged = (phase == PenPhase::Down || phase == PenPhase::Move)
         && pressureEffective_ != sample.pressure.has_value();
@@ -1152,7 +1215,7 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
         }
     } else if (penPointer_ == sample.pointer && phase == PenPhase::Up) {
         if (!suppressPenUntilUp_ && gesture_.source == Source::Pen) {
-            const bool contactPath = gesture_.action == Action::Erase
+            const bool contactPath = gesture_.action == Action::Erase || gesture_.action == Action::Laser
                 || (gesture_.action == Action::Draw && gesture_.drawing.kind == ObjectKind::Stroke);
             finish(position, !contactPath);
         }
@@ -1233,7 +1296,12 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
     gesture_.tool = tool;
     gesture_.start = point;
     gesture_.last = point;
-    const bool eraser = tool == Tool::WholeEraser || tool == Tool::PointEraser;
+    if (tool == Tool::Laser) {
+        gesture_.action = Action::Laser;
+        addLaserPoint(point, true);
+        return;
+    }
+    const bool eraser = isEraser(tool);
     const auto selectedBounds = hadSelection ? visibleSelection() : QRectF{};
     QRectF inkDirty;
     if (!eraser && !startNewSelection && hadSelection && scaleHandle(selectedBounds).adjusted(-3, -3, 3, 3).contains(local)) {
@@ -1246,6 +1314,7 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
         gesture_.action = Action::Select;
         gesture_.lasso.append(point);
     } else if (eraser) {
+        clearLaserStrokes();
         clearSelection();
         gesture_.action = Action::Erase;
         gesture_.eraseRadius = eraserRadius_ / zoom_;
@@ -1306,6 +1375,12 @@ void BoardCanvas::move(QPointF local, std::optional<qreal> pressure)
         }
         break;
     }
+    case Action::Laser:
+        if (magnitude(position - gesture_.last) * zoom_ > LaserMoveThreshold) {
+            addLaserPoint(position, false);
+            gesture_.last = position;
+        }
+        return;
     case Action::Erase:
         if (position != gesture_.last)
             dirty = erase(gesture_.last, position);
@@ -1345,7 +1420,8 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
 {
     if (gesture_.source == Source::None)
         return;
-    if (includeEndpoint && gesture_.last != modelPosition(local)) {
+    if (includeEndpoint && gesture_.last != modelPosition(local)
+        && (gesture_.action != Action::Laser || !laserStrokes_.isEmpty())) {
         const auto pressure = gesture_.drawing.points.isEmpty() ? std::optional<qreal>{}
                                                                 : gesture_.drawing.points.constLast().pressure;
         move(local, pressure);
@@ -1354,6 +1430,8 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
     if (keepDrawLayer && gesture_.strokeChunks.size() > 1)
         updateStrokeLayer();
     auto gesture = std::exchange(gesture_, Gesture{});
+    if (gesture.action == Action::Laser)
+        return;
     if (gesture.action == Action::Draw) {
         if (keepDrawLayer && !gesture.strokeLayer.isNull()) {
             inkLayer_ = std::move(gesture.strokeLayer);
@@ -1424,6 +1502,11 @@ void BoardCanvas::cancel()
     pendingSideMask_ = 0;
     if (gesture_.source == Source::None)
         return;
+    if (gesture_.action == Action::Laser && !laserStrokes_.isEmpty()) {
+        laserStrokes_.removeLast();
+        if (laserStrokes_.isEmpty())
+            clearLaserStrokes();
+    }
     gesture_ = {};
     placeSelectionBar();
     update();
@@ -1433,6 +1516,38 @@ void BoardCanvas::clearSelection()
 {
     selection_.clear();
     selectionPath_ = {};
+}
+
+void BoardCanvas::addLaserPoint(QPointF point, bool first)
+{
+    if (laserFade_.state() == QAbstractAnimation::Running)
+        clearLaserStrokes();
+    first = first || laserStrokes_.isEmpty();
+    if (first)
+        laserStrokes_.append({laserColor_, point, QPainterPath(point)});
+    else
+        laserStrokes_.last().path.lineTo(point);
+    const auto segment = QRectF(first ? point : gesture_.last, point).normalized().adjusted(-1, -1, 1, 1);
+    laserBounds_ = laserBounds_.united(segment);
+    laserIdleTimer_.start();
+    update(laserPaintBounds(segment));
+}
+
+void BoardCanvas::clearLaserStrokes()
+{
+    laserIdleTimer_.stop();
+    laserFade_.stop();
+    laserStrokes_.clear();
+    laserOpacity_ = 1;
+    if (!laserBounds_.isEmpty()) {
+        update(laserPaintBounds(laserBounds_));
+        laserBounds_ = {};
+    }
+}
+
+QRect BoardCanvas::laserPaintBounds(QRectF modelBounds) const
+{
+    return transform().mapRect(modelBounds).adjusted(-8, -8, 8, 8).toAlignedRect();
 }
 
 void BoardCanvas::select(const Gesture &gesture)
@@ -1475,10 +1590,12 @@ void BoardCanvas::afterRevision(const QUuid &visiblePage, int fallback)
     pageIndex_ = found == pages.cend() ? std::min(fallback, static_cast<int>(pages.size() - 1))
                                      : static_cast<int>(std::distance(pages.cbegin(), found));
     clearSelection();
-    if (found == pages.cend())
+    if (found == pages.cend()) {
+        clearLaserStrokes();
         resetView();
-    else
+    } else {
         announce();
+    }
 }
 
 QRectF BoardCanvas::erase(QPointF from, QPointF to)

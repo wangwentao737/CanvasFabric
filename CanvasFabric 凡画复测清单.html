@@ -85,7 +85,7 @@
     <header>
       <h1>凡画 S1 Pro 复测清单</h1>
       <p>满足通过条件后勾选。失败或暂时测不了的项目留空，并在页底记下结果。</p>
-      <p class="path">本轮使用 <code id="test-build">dist/pen-lasso-capture/CanvasFabric/bin/CanvasFabric.exe</code>。使用便携包时，从解压目录的 <code>bin</code> 启动。先测屏幕批注的侧键套索首笔、侧键轻压起擦和连续书写定位。</p>
+      <p class="path">本轮使用 v0.1.0 的 <code id="test-build">dist/release-v0.1.0/CanvasFabric/bin/CanvasFabric.exe</code>。使用便携包时，从解压目录的 <code>bin</code> 启动。先测屏幕批注的侧键套索首笔、侧键轻压起擦和连续书写定位。</p>
       <div class="status">
         <output id="progress" aria-live="polite"></output>
         <small id="storage-status"></small>
@@ -133,7 +133,7 @@
       <label class="item"><input id="pen-mode-toolbar-buttons" type="checkbox"><span><strong>笔模式 · 用笔点击底部主工具栏</strong><small>白板和屏幕批注分别用笔点画笔、橡皮或框选，并用笔点开菜单后选一项。点击不留下墨迹。</small></span></label>
       <label class="item"><input id="manual-tools" type="checkbox"><span><strong>工具栏可手动切换光标和画笔</strong><small>点光标后操作网页，点画笔后用笔批注。笔尖批注时网页链接保持原状。</small></span></label>
       <label class="item"><input id="automatic-mouse" type="checkbox"><span><strong>屏幕批注 · 自动切换鼠标和笔</strong><small>笔模式开启「自动切换（验收）」。在链接旁写一笔，抬笔后直接点击、滚动，再用笔写。检查两次首笔、首次点击和首次滚动。鼠标接续最后的笔位置，换回笔时使用笔尖对应的实际屏幕位置。</small></span></label>
-      <label class="item"><input id="annotation-first-lasso-keeps-desktop" type="checkbox"><span><strong>屏幕批注 · 侧键套索首笔不点穿</strong><small>在笔模式开启「自动切换（验收）」，先在网页测试链接或文本编辑器上方画可选的墨迹。用鼠标操作原窗口后停手，把笔悬停在目标上，笔不移动，按住框选侧键后马上落笔套住墨迹。网页不跳转，编辑器插入点和原有选区保持原样，手势内可见轮廓，完成后能选中墨迹。两种窗口各重复 20 次，再确认真正的鼠标点击和滚动仍能接手。</small></span></label>
+      <label class="item"><input id="annotation-first-lasso-keeps-desktop" type="checkbox"><span><strong>屏幕批注 · 侧键套索不点穿</strong><small>在笔模式开启「自动切换（验收）」，先在网页测试链接或文本编辑器上方画可选的墨迹。用鼠标操作原窗口后停手，把笔悬停在目标上，笔不移动，按住框选侧键后马上落笔套住墨迹。再连续用笔做同样的操作，中间不碰鼠标，每次结束都把笔短暂抬离感应范围。网页不跳转，编辑器插入点和原有选区保持原样，手势内可见轮廓，完成后能选中墨迹。两种窗口各重复 20 次，再确认真正的鼠标点击和滚动仍能接手。</small></span></label>
       <label class="item"><input id="toolbar-gap" type="checkbox"><span><strong>从光标与画笔按钮之间的间隙接手</strong><small>写完后分别从间隙开始移动、点击或滚动，确认下方窗口收到操作。</small></span></label>
       <label class="item"><input id="toolbar-position" type="checkbox"><span><strong>拖动浮条后切换设备，位置保持</strong><small>用左侧手柄拖动浮条，随后交替使用鼠标和笔。</small></span></label>
       <label class="item"><input id="annotation-exit" type="checkbox"><span><strong>屏幕批注可直接退出</strong><small>有未保存白板内容时点退出，选择取消仍留在批注。确认退出后原窗口可继续操作。</small></span></label>

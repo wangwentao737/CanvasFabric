@@ -1,6 +1,7 @@
 #include "pen_settings.h"
 
 #include "board_canvas.h"
+#include "dialog_style.h"
 
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -10,6 +11,8 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QSettings>
+#include <QSignalBlocker>
+#include <QSlider>
 #include <QVBoxLayout>
 
 #include <bit>
@@ -27,11 +30,14 @@ protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
-        painter.fillRect(rect(), QColor(248, 250, 249));
         painter.setRenderHint(QPainter::Antialiasing);
+        painter.setBrush(QColor(246, 250, 255));
+        painter.setPen(QColor(220, 231, 243));
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 15, 15);
+        painter.setPen(Qt::NoPen);
         for (const auto &stroke : strokes)
-            painter.fillPath(stroke, QColor(31, 87, 93));
-        painter.fillPath(inkOutline(active, brush), QColor(31, 87, 93));
+            painter.fillPath(stroke, QColor(37, 78, 122));
+        painter.fillPath(inkOutline(active, brush), QColor(37, 78, 122));
     }
 };
 
@@ -41,37 +47,73 @@ void showPenSettings(PenInput &input, QWidget *parent, std::function<void()> set
 {
     QDialog dialog(parent);
     dialog.setWindowTitle(QStringLiteral("压感与侧键"));
-    dialog.resize(610, 430);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *instructions = new QLabel(QStringLiteral("在试写区画一条轻→重→轻的线。学习侧键时，让笔尖保持在可感应范围内，按住再松开。"));
-    instructions->setWordWrap(true);
-    layout->addWidget(instructions);
+    styleCanvasDialog(dialog, QSize(750, 460));
+    auto *layout = canvasDialogLayout(dialog, QStringLiteral("压感试写和侧键绑定"),
+        QStringLiteral("在试写区画一条由轻到重、再由重到轻的线。绑定侧键时，保持笔尖在感应范围内，再按下并松开侧键。"));
+    auto *body = new QHBoxLayout;
+    body->setSpacing(12);
+    layout->addLayout(body, 1);
+
+    auto *writingCard = new QFrame(&dialog);
+    writingCard->setObjectName(QStringLiteral("dialogCard"));
+    auto *writing = new QVBoxLayout(writingCard);
+    writing->setContentsMargins(14, 12, 14, 14);
+    auto *padHeader = new QHBoxLayout;
+    auto *padTitle = new QLabel(QStringLiteral("试写区"));
+    padTitle->setObjectName(QStringLiteral("dialogSection"));
+    auto *clear = new QPushButton(QStringLiteral("清除试写"));
+    padHeader->addWidget(padTitle);
+    padHeader->addStretch();
+    padHeader->addWidget(clear);
+    writing->addLayout(padHeader);
+    auto *status = new QLabel(QStringLiteral("等待数位笔进入试写区"));
+    status->setObjectName(QStringLiteral("dialogHint"));
+    status->setWordWrap(true);
+    writing->addWidget(status);
+    auto *pad = new TestPad;
+    pad->setMinimumSize(300, 180);
+    writing->addWidget(pad, 1);
+    body->addWidget(writingCard, 1);
+
+    auto *inputCard = new QFrame(&dialog);
+    inputCard->setObjectName(QStringLiteral("dialogCard"));
+    inputCard->setMinimumWidth(222);
+    inputCard->setMaximumWidth(268);
+    auto *parameters = new QVBoxLayout(inputCard);
+    parameters->setContentsMargins(14, 14, 14, 14);
+    parameters->setSpacing(9);
     auto *curveRow = new QHBoxLayout;
     curveRow->addWidget(new QLabel(QStringLiteral("压力曲线指数")));
+    curveRow->addStretch();
     auto *curve = new QDoubleSpinBox;
+    curve->setMinimumWidth(96);
+    curve->setButtonSymbols(QAbstractSpinBox::NoButtons);
     curve->setRange(0.2, 4);
     curve->setSingleStep(0.1);
     curve->setValue(QSettings().value(QStringLiteral("brush/pressureExponent"), 1.0).toDouble());
     curveRow->addWidget(curve);
-    curveRow->addStretch();
-    layout->addLayout(curveRow);
-    auto *status = new QLabel(QStringLiteral("等待数位笔进入试写区"));
-    layout->addWidget(status);
-    auto *pad = new TestPad;
-    pad->setMinimumSize(340, 160);
+    parameters->addLayout(curveRow);
+    auto *curveSlider = new QSlider(Qt::Horizontal, inputCard);
+    curveSlider->setAccessibleName(QStringLiteral("压力曲线指数"));
+    curveSlider->setRange(qRound(curve->minimum() * 100), qRound(curve->maximum() * 100));
+    curveSlider->setSingleStep(10);
+    curveSlider->setValue(qRound(curve->value() * 100));
+    parameters->addWidget(curveSlider);
     pad->brush.pressureExponent = curve->value();
-    layout->addWidget(pad, 1);
+    auto *bindingTitle = new QLabel(QStringLiteral("侧键绑定"));
+    bindingTitle->setObjectName(QStringLiteral("dialogSection"));
+    parameters->addWidget(bindingTitle);
     auto *bindingStatus = new QLabel(QStringLiteral("识别设备后可学习侧键。"));
+    bindingStatus->setObjectName(QStringLiteral("dialogHint"));
     bindingStatus->setWordWrap(true);
-    layout->addWidget(bindingStatus);
-    auto *actions = new QHBoxLayout;
+    parameters->addWidget(bindingStatus);
     auto *eraser = new QPushButton(QStringLiteral("学习橡皮键"));
     auto *select = new QPushButton(QStringLiteral("学习框选键"));
     auto *swap = new QPushButton(QStringLiteral("互换侧键"));
-    auto *clear = new QPushButton(QStringLiteral("清除试写"));
-    for (auto *button : {eraser, select, swap, clear})
-        actions->addWidget(button);
-    layout->addLayout(actions);
+    for (auto *button : {eraser, select, swap})
+        parameters->addWidget(button);
+    parameters->addStretch();
+    body->addWidget(inputCard);
     auto *close = new QDialogButtonBox(QDialogButtonBox::Close);
     close->button(QDialogButtonBox::Close)->setText(QStringLiteral("关闭"));
     layout->addWidget(close);
@@ -96,7 +138,10 @@ void showPenSettings(PenInput &input, QWidget *parent, std::function<void()> set
         bindingStatus->setText(QStringLiteral("请在试写区按住要绑定的侧键，再松开。"));
     };
     QObject::connect(close, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QObject::connect(curveSlider, &QSlider::valueChanged, curve, [curve](int value) { curve->setValue(value / 100.0); });
     QObject::connect(curve, &QDoubleSpinBox::valueChanged, &dialog, [&](qreal value) {
+        const QSignalBlocker blocker(curveSlider);
+        curveSlider->setValue(qRound(value * 100));
         pad->brush.pressureExponent = value;
         QSettings().setValue(QStringLiteral("brush/pressureExponent"), value);
         settingsChanged();

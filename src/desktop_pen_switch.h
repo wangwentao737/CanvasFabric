@@ -37,7 +37,7 @@ private:
     static thread_local DesktopPenSwitch *installed_;
     static LRESULT CALLBACK observeMouse(int code, WPARAM type, LPARAM data);
     void mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event);
-    void selectCursor(DWORD deferMs);
+    void selectCursor();
     void selectPen(bool penButtonActive = false);
     void syncCursor();
     bool updateRawRegistration(bool wanted);

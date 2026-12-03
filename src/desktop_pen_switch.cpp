@@ -44,7 +44,6 @@ constexpr USAGE SecondBarrelSwitch = 0x5a;
 constexpr USAGE Desktop = 0x01;
 constexpr USAGE PositionX = 0x30;
 constexpr USAGE PositionY = 0x31;
-constexpr DWORD PenReleaseDelayMs = 45;
 constexpr DWORD CursorMoveEchoMs = 50;
 constexpr DWORD PenMouseEchoMs = 36;
 constexpr DWORD NativePenActivityMs = 100;
@@ -408,7 +407,10 @@ void DesktopPenSwitch::handleDigitizerSample(HANDLE device, const DigitizerSampl
     if (before && before->inRange && !sample.inRange) {
         state_->penContact = false;
         state_->nativePenSwitches = 0;
-        selectCursor(PenReleaseDelayMs);
+        // Keep the overlay ready for the next stroke until real mouse input takes over.
+        syncCursor();
+        if (rawDiagnostic_ && state_->penSelected && !state_->mouseSwitched)
+            rawDiagnostic_(QStringLiteral("批注输入 · 笔离开感应范围，保留批注窗口命中"));
     }
 }
 
@@ -421,7 +423,7 @@ void DesktopPenSwitch::forgetDevice(HANDLE handle)
         state_->lastRawSideTime.reset();
         state_->penContact = false;
         state_->nativePenSwitches = 0;
-        selectCursor(0);
+        selectCursor();
     }
 }
 
@@ -447,9 +449,18 @@ void DesktopPenSwitch::penPosition(const PenSample &sample)
         state_->nativePenSwitches = 0;
         return;
     }
-    if (!active() || !state_->penSelected || state_->mouseSwitched || !state_->overlay
+    if (!active() || !state_->penSelected || !state_->overlay
         || QApplication::activePopupWidget() || QApplication::activeModalWidget())
         return;
+    if (state_->mouseSwitched) {
+        // An already queued native pen sample can confirm pen activity before Raw Input arrives.
+        if (sample.historical
+            || (!sample.signalsHeld && sample.phase != PenPhase::Down && sample.phase != PenPhase::Move))
+            return;
+        selectPen(true);
+        if (state_->mouseSwitched)
+            return;
+    }
 
     state_->penOnToolbar = false;
     trackPenPosition(sample);
@@ -579,18 +590,20 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
         const auto style = GetWindowLongPtrW(state_->overlay, GWL_EXSTYLE);
         if (!(style & WS_EX_TRANSPARENT))
             SetWindowLongPtrW(state_->overlay, GWL_EXSTYLE, style | WS_EX_TRANSPARENT);
+        if (rawDiagnostic_)
+            rawDiagnostic_(QStringLiteral("批注输入 · 鼠标接手，切换窗口命中（消息 0x%1）").arg(type, 0, 16));
         // Complete Qt's state transition after the native hook has returned.
-        selectCursor(0);
+        selectCursor();
     }
 }
 
-void DesktopPenSwitch::selectCursor(DWORD deferMs)
+void DesktopPenSwitch::selectCursor()
 {
     if (!state_->penSelected || (state_->cursorPending && !state_->mouseSwitched))
         return;
     state_->cursorPending = true;
     const auto revision = ++state_->revision;
-    QTimer::singleShot(static_cast<int>(deferMs), this, [this, revision] {
+    QTimer::singleShot(0, this, [this, revision] {
         if (!active() || state_->revision != revision)
             return;
         state_->cursorPending = false;
@@ -616,13 +629,18 @@ void DesktopPenSwitch::selectPen(bool penButtonActive)
             const auto style = GetWindowLongPtrW(state_->overlay, GWL_EXSTYLE);
             SetWindowLongPtrW(state_->overlay, GWL_EXSTYLE, style & ~WS_EX_TRANSPARENT);
         }
+        if (rawDiagnostic_)
+            rawDiagnostic_(QStringLiteral("批注输入 · 笔活动恢复窗口命中，取消待生效的光标切换"));
     }
     if (state_->cursorPending) {
         ++state_->revision;
         state_->cursorPending = false;
     }
-    if (!state_->penSelected)
+    if (!state_->penSelected) {
         switchTool_(true);
+        if (rawDiagnostic_ && state_->penSelected)
+            rawDiagnostic_(QStringLiteral("批注输入 · 笔活动恢复窗口命中"));
+    }
 }
 
 } // namespace canvasfabric
