@@ -503,8 +503,8 @@ public:
         setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
         setWindowTitle(QStringLiteral("织墨白板[*]"));
         board_ = new BoardCanvas(input_, this);
-        board_->sharedPenPosition = [this](const PenSample &sample) {
-            return desktopPenSwitch_.penPosition(sample);
+        board_->trackPenPosition = [this](const PenSample &sample) {
+            desktopPenSwitch_.penPosition(sample);
         };
         BoardDocument initial;
         initial.pages[0].background = WhiteBoard;
@@ -906,8 +906,8 @@ private:
 
     static void routePenToShelf(BoardCanvas &surface, FloatingShelf &shelf)
     {
-        surface.penToolbar = [&surface, &shelf](const PenSample &sample, QPointF mapped) {
-            return shelf.penSample(sample, shelf.mapFromGlobal(surface.mapToGlobal(mapped)));
+        surface.penToolbar = [&shelf](const PenSample &sample) {
+            return shelf.penSample(sample, localPenPosition(shelf, sample.screenPixels));
         };
     }
 
@@ -915,17 +915,14 @@ private:
     {
         if (!sample.historical)
             shelf.setNativePenPresence(sample.phase != PenPhase::Cancel);
-        const auto mapped = desktopPenSwitch_.penOnToolbar(reinterpret_cast<HWND>(shelf.winId()), sample);
+        desktopPenSwitch_.penOnToolbar(reinterpret_cast<HWND>(shelf.winId()), sample);
         if (!surface) {
             shelf.penSample(sample, sample.local);
             return;
         }
         auto translated = sample;
-        translated.local = surface->mapFromGlobal(shelf.mapToGlobal(sample.local));
-        auto position = translated.local;
-        if (mapped)
-            position += (QPointF(*mapped) - sample.screenPixels) / surface->devicePixelRatioF();
-        surface->penFromToolbar(translated, position);
+        translated.local = localPenPosition(*surface, sample.screenPixels);
+        surface->penFromToolbar(translated);
     }
 
     void updateControls()
@@ -1241,8 +1238,8 @@ private:
         if (!surface) {
             surface = std::make_unique<BoardCanvas>(input_, nullptr, true);
             surface->changed = [this] { updateControls(); };
-            surface->sharedPenPosition = [this](const PenSample &sample) {
-                return desktopPenSwitch_.penPosition(sample);
+            surface->trackPenPosition = [this](const PenSample &sample) {
+                desktopPenSwitch_.penPosition(sample);
             };
             routePenToShelf(*surface, *floating_);
         }

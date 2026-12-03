@@ -35,7 +35,7 @@ add_library(canvasfabric_board STATIC
 )
 target_link_libraries(canvasfabric_board PUBLIC canvasfabric_pen)
 
-qt_add_executable(CanvasFabric WIN32 src/main.cpp src/desktop_pen_switch.cpp src/desktop_pen_switch.h src/pen_range_mapping.h)
+qt_add_executable(CanvasFabric WIN32 src/main.cpp src/desktop_pen_switch.cpp src/desktop_pen_switch.h)
 target_link_libraries(CanvasFabric PRIVATE canvasfabric_board user32 dwmapi hid)
 target_compile_definitions(CanvasFabric PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
@@ -80,11 +80,7 @@ if(BUILD_TESTING)
     target_link_libraries(CanvasFabricBoardEditingTest PRIVATE canvasfabric_board Qt6::Test)
     add_test(NAME board_lasso_and_local_eraser COMMAND CanvasFabricBoardEditingTest)
 
-    add_executable(CanvasFabricPenRangeTest tests/pen_range_mapping_test.cpp)
-    target_link_libraries(CanvasFabricPenRangeTest PRIVATE Qt6::Core)
-    add_test(NAME pen_handoff_reaches_canvas_edges COMMAND CanvasFabricPenRangeTest)
-
-    set_tests_properties(queued_pen_mouse_filter board_lasso_and_local_eraser pen_handoff_reaches_canvas_edges PROPERTIES
+    set_tests_properties(queued_pen_mouse_filter board_lasso_and_local_eraser PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
     )

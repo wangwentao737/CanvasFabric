@@ -41,13 +41,6 @@ bool isPromotedPenMouse()
     return (extra & signatureMask) == signature && (extra & touchBit) == 0;
 }
 
-QPointF widgetPosition(HWND window, const QWidget &widget, POINT screen)
-{
-    ScreenToClient(window, &screen);
-    const qreal scale = widget.devicePixelRatioF();
-    return QPointF(screen.x / scale, screen.y / scale);
-}
-
 std::pair<QString, QString> describeDevice(HANDLE handle)
 {
     if (!handle)
@@ -272,6 +265,13 @@ QString penSignalName(quint32 signal)
     }
 }
 
+QPointF localPenPosition(const QWidget &widget, QPointF screenPixels)
+{
+    POINT client{qRound(screenPixels.x()), qRound(screenPixels.y())};
+    ScreenToClient(reinterpret_cast<HWND>(widget.winId()), &client);
+    return QPointF(client.x, client.y) / widget.devicePixelRatioF();
+}
+
 QString penSignalList(quint32 mask)
 {
     QStringList names;
@@ -305,8 +305,12 @@ void PenInput::recordCanvasDiagnostic(const QString &line) const
     CURSORINFO cursor{};
     cursor.cbSize = sizeof(cursor);
     if (GetCursorInfo(&cursor)) {
-        diagnostic_(line + QStringLiteral(" · 系统光标屏幕坐标 (%1, %2) · 状态 0x%3")
-                                .arg(cursor.ptScreenPos.x).arg(cursor.ptScreenPos.y).arg(cursor.flags, 0, 16));
+        DWORD owner = 0;
+        if (const auto window = WindowFromPoint(cursor.ptScreenPos))
+            GetWindowThreadProcessId(window, &owner);
+        diagnostic_(line + QStringLiteral(" · 系统光标屏幕坐标 (%1, %2) · 状态 0x%3 · 系统箭头 %4 · 光标在本程序上 %5")
+                                .arg(cursor.ptScreenPos.x).arg(cursor.ptScreenPos.y).arg(cursor.flags, 0, 16)
+                                .arg(cursor.hCursor == LoadCursorW(nullptr, IDC_ARROW)).arg(owner == GetCurrentProcessId()));
     } else {
         diagnostic_(line + QStringLiteral(" · 系统光标不可查询"));
     }
@@ -553,7 +557,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
         sample.deviceName = device->second;
         sample.pointer = id;
         sample.screenPixels = QPointF(info.ptPixelLocation.x, info.ptPixelLocation.y);
-        sample.local = widgetPosition(msg.hwnd, *target.surface, info.ptPixelLocation);
+        sample.local = localPenPosition(*target.surface, sample.screenPixels);
         sample.timeMs = info.dwTime;
         sample.pressure = pressure;
         sample.rawPressure = rawPressure;

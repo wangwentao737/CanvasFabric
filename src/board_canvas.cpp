@@ -33,6 +33,7 @@ namespace {
 constexpr auto ClipboardFormat = "application/x-canvasfabric-objects";
 constexpr qreal RawSideEraserPressPressure = 3.0 / 8191;
 constexpr qreal RawSideEraserReleasePressure = 1.0 / 8191;
+constexpr int SideReleaseConfirmationMs = 18;
 constexpr qreal EraserPressPressure = 2.0 / 1024;
 constexpr qreal EraserReleasePressure = 1.0 / 1024;
 constexpr qsizetype StrokeChunkPoints = 64;
@@ -147,6 +148,9 @@ BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
 {
     setAttribute(Qt::WA_AcceptTouchEvents);
     setFocusPolicy(desktop ? Qt::NoFocus : Qt::StrongFocus);
+    sideReleaseTimer_.setSingleShot(true);
+    sideReleaseTimer_.setTimerType(Qt::PreciseTimer);
+    connect(&sideReleaseTimer_, &QTimer::timeout, this, [this] { resolveSideRelease(false); });
     if (desktop) {
         setAttribute(Qt::WA_TranslucentBackground);
         setAttribute(Qt::WA_ShowWithoutActivating);
@@ -927,18 +931,73 @@ void BoardCanvas::tracePenRoute(const PenSample &sample, PenPhase phase, QPointF
         .arg(penCursor_.has_value()).arg(cursor().shape() == Qt::BlankCursor).arg(gesture_.action == Action::Erase));
 }
 
-void BoardCanvas::penFromToolbar(const PenSample &sample, QPointF mapped)
+void BoardCanvas::penFromToolbar(const PenSample &sample)
 {
-    onPen(sample, mapped);
+    onPen(sample, true);
 }
 
-void BoardCanvas::onPen(const PenSample &sample, std::optional<QPointF> mappedFromToolbar)
+void BoardCanvas::resolveSideRelease(bool stillHeld)
+{
+    sideReleaseTimer_.stop();
+    const auto held = std::exchange(pendingSideMask_, 0);
+    auto pending = std::exchange(pendingSideSamples_, {});
+    for (auto &entry : pending) {
+        if (stillHeld)
+            entry.sample.signalsHeld |= held;
+        processPen(entry.sample, entry.fromToolbar);
+    }
+}
+
+void BoardCanvas::onPen(const PenSample &sample, bool fromToolbar)
+{
+    const auto state = penStates_.constFind(sample.device);
+    if (sample.phase == PenPhase::Cancel) {
+        if (!pendingSideSamples_.isEmpty() && pendingSideSamples_.constFirst().sample.pointer == sample.pointer) {
+            sideReleaseTimer_.stop();
+            pendingSideSamples_.clear();
+            pendingSideMask_ = 0;
+        }
+        processPen(sample, fromToolbar);
+        return;
+    }
+    const bool drag = sample.pointer == penPointer_ && sample.phase == PenPhase::Move
+        && gesture_.source == Source::Pen && gesture_.action == Action::Erase;
+    if (state != penStates_.cend() && state->temporary == Tool::PointEraser) {
+        const auto binding = bindings_.value(sample.deviceKey);
+        const bool released = !(sample.signalsHeld & (binding.erase | binding.select));
+        if (!pendingSideSamples_.isEmpty()) {
+            const auto &first = pendingSideSamples_.constFirst().sample;
+            const bool samePen = first.pointer == sample.pointer && first.device == sample.device;
+            const bool withinWindow = samePen && sample.timeMs - first.timeMs < SideReleaseConfirmationMs;
+            if (withinWindow && drag && released) {
+                pendingSideSamples_.append({sample, fromToolbar});
+                return;
+            }
+            resolveSideRelease(withinWindow && !released);
+            processPen(sample, fromToolbar);
+            return;
+        }
+        if (drag && released && !sample.historical && sample.rawPressure.value_or(0) > RawSideEraserReleasePressure
+            && (sample.deviceName.compare(u"FJ-85", Qt::CaseInsensitive) == 0
+                || sample.deviceKey.contains(u"VID_2D80&PID_8011", Qt::CaseInsensitive))) {
+            pendingSideMask_ = state->held;
+            pendingSideSamples_.append({sample, fromToolbar});
+            sideReleaseTimer_.start(SideReleaseConfirmationMs);
+            return;
+        }
+    }
+    if (!pendingSideSamples_.isEmpty())
+        resolveSideRelease(false);
+    processPen(sample, fromToolbar);
+}
+
+void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
 {
     if (sample.phase == PenPhase::Cancel) {
-        if (sharedPenPosition && !mappedFromToolbar)
-            sharedPenPosition(sample);
+        if (trackPenPosition && !fromToolbar)
+            trackPenPosition(sample);
         if (penToolbar)
-            penToolbar(sample, sample.local);
+            penToolbar(sample);
         clearPenCursor();
         if (penButtonPointer_ == sample.pointer) {
             if (penButton_)
@@ -986,24 +1045,18 @@ void BoardCanvas::onPen(const PenSample &sample, std::optional<QPointF> mappedFr
     const bool sideEraser = state.temporary == Tool::PointEraser || previousTemporary == Tool::PointEraser
         || (suppressPenUntilUp_ && lightEraseContact_);
     const auto phase = eraserPhase(sample, currentTool, eraserPressed, sideEraser);
-    auto position = mappedFromToolbar.value_or(sample.local);
-    if (sharedPenPosition && !mappedFromToolbar) {
-        auto mappedSample = sample;
-        mappedSample.phase = phase;
-        if (const auto shared = sharedPenPosition(mappedSample))
-            position += (QPointF(*shared) - sample.screenPixels) / devicePixelRatioF();
+    const auto position = sample.local;
+    if (trackPenPosition && !fromToolbar) {
+        auto trackedSample = sample;
+        trackedSample.phase = phase;
+        trackPenPosition(trackedSample);
     }
-    if (penPointer_ == 0 && penButtonPointer_ == 0 && penToolbar && penToolbar(sample, position)) {
+    if (penPointer_ == 0 && penButtonPointer_ == 0 && penToolbar && penToolbar(sample)) {
         clearPenCursor(true);
-        tracePenRoute(sample, phase, position, currentTool, mappedFromToolbar ? u"原生浮条→工具栏" : u"底部工具栏");
+        tracePenRoute(sample, phase, position, currentTool, fromToolbar ? u"原生浮条→工具栏" : u"底部工具栏");
         return;
     }
     auto *button = selectionButtonAt(position);
-    if (!button && penPointer_ == 0) {
-        button = selectionButtonAt(sample.local);
-        if (button)
-            position = sample.local;
-    }
     const bool pressureChanged = (phase == PenPhase::Down || phase == PenPhase::Move)
         && pressureEffective_ != sample.pressure.has_value();
     if (pressureChanged)
@@ -1074,7 +1127,7 @@ void BoardCanvas::onPen(const PenSample &sample, std::optional<QPointF> mappedFr
     }
     if ((priorTool != visibleTool() || pressureChanged) && changed)
         changed();
-    tracePenRoute(sample, phase, position, currentTool, mappedFromToolbar ? u"原生浮条→画布" : u"画布");
+    tracePenRoute(sample, phase, position, currentTool, fromToolbar ? u"原生浮条→画布" : u"画布");
 }
 
 QPushButton *BoardCanvas::selectionButtonAt(QPointF local) const
@@ -1331,6 +1384,9 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
 
 void BoardCanvas::cancel()
 {
+    sideReleaseTimer_.stop();
+    pendingSideSamples_.clear();
+    pendingSideMask_ = 0;
     if (gesture_.source == Source::None)
         return;
     gesture_ = {};

@@ -1,6 +1,5 @@
 #include "desktop_pen_switch.h"
 #include "pen_input.h"
-#include "pen_range_mapping.h"
 
 #include <QApplication>
 #include <QByteArray>
@@ -181,22 +180,6 @@ bool hitsToolbar(HWND toolbar, POINT point)
     return target && (target == toolbar || IsChild(toolbar, target));
 }
 
-QRect pixelRect(const RECT &bounds)
-{
-    return {int(bounds.left), int(bounds.top), int(bounds.right - bounds.left), int(bounds.bottom - bounds.top)};
-}
-
-QRect penInputBounds(quintptr device, const QRect &canvas)
-{
-    RECT deviceBounds{}, displayBounds{};
-    if (device && GetPointerDeviceRects(reinterpret_cast<HANDLE>(device), &deviceBounds, &displayBounds)) {
-        const auto input = pixelRect(displayBounds).intersected(canvas);
-        if (!input.isEmpty())
-            return input;
-    }
-    return canvas;
-}
-
 } // namespace
 
 struct DesktopPenSwitch::State {
@@ -214,10 +197,7 @@ struct DesktopPenSwitch::State {
     bool mouseSwitched = false;
     unsigned int mouseButtons = 0;
     std::optional<DWORD> lastMouseTime;
-    std::optional<QPoint> mousePosition;
-    std::optional<QPoint> sharedPosition;
-    std::optional<PenRangeMapping> penMapping;
-    quintptr mappedPenDevice = 0;
+    std::optional<QPoint> lastPenPosition;
     quint64 mouseSequence = 0;
     quint64 penMouseSequence = 0;
     std::optional<QPoint> cursorMove;
@@ -264,9 +244,6 @@ bool DesktopPenSwitch::start(HWND toolbar, Scene scene)
             return false;
         }
     }
-    POINT mouse{};
-    if (GetPhysicalCursorPos(&mouse))
-        state_->mousePosition = QPoint(mouse.x, mouse.y);
     installed_ = this;
     return true;
 }
@@ -293,9 +270,7 @@ void DesktopPenSwitch::stop()
     state_->mouseSwitched = false;
     state_->mouseButtons = 0;
     state_->lastMouseTime.reset();
-    state_->mousePosition.reset();
-    state_->sharedPosition.reset();
-    state_->penMapping.reset();
+    state_->lastPenPosition.reset();
     state_->cursorMove.reset();
     state_->nativePenPosition.reset();
     state_->nativePenSwitches = 0;
@@ -425,87 +400,62 @@ void DesktopPenSwitch::forgetDevice(HANDLE handle)
         state_->nativePenSwitches = 0;
         selectCursor(0);
     }
-    if (state_->mappedPenDevice == reinterpret_cast<quintptr>(handle))
-        state_->penMapping.reset();
 }
 
-std::optional<QPoint> DesktopPenSwitch::penOnToolbar(HWND toolbar, const PenSample &sample)
+void DesktopPenSwitch::penOnToolbar(HWND toolbar, const PenSample &sample)
 {
     if (!active() || state_->toolbar != toolbar)
-        return std::nullopt;
+        return;
     if (sample.phase == PenPhase::Cancel) {
         if (state_->penOnToolbar) {
             state_->penContact = false;
             state_->nativePenSwitches = 0;
         }
-        return std::nullopt;
+        return;
     }
     state_->penOnToolbar = true;
-    state_->penContact = sample.phase == PenPhase::Down || sample.phase == PenPhase::Move;
-    state_->nativePenPosition = sample.screenPixels.toPoint();
-    state_->nativePenTime = GetTickCount();
-    state_->nativePenSwitches = sample.signalsHeld;
-    state_->penMouseSequence = state_->mouseSequence;
-    return state_->penMapping ? mappedPenPosition(sample, true) : std::nullopt;
+    trackPenPosition(sample);
 }
 
-std::optional<QPoint> DesktopPenSwitch::penPosition(const PenSample &sample)
-{
-    return mappedPenPosition(sample, false);
-}
-
-std::optional<QPoint> DesktopPenSwitch::mappedPenPosition(const PenSample &sample, bool onToolbar)
+void DesktopPenSwitch::penPosition(const PenSample &sample)
 {
     if (sample.phase == PenPhase::Cancel) {
         state_->penContact = false;
         state_->nativePenSwitches = 0;
-        return std::nullopt;
+        return;
     }
-    RECT bounds{};
     if (!active() || !state_->penSelected || state_->mouseSwitched || !state_->overlay
-        || !GetWindowRect(state_->overlay, &bounds) || IsRectEmpty(&bounds)
         || QApplication::activePopupWidget() || QApplication::activeModalWidget())
-        return std::nullopt;
+        return;
 
-    state_->penOnToolbar = onToolbar;
+    state_->penOnToolbar = false;
+    trackPenPosition(sample);
+}
+
+void DesktopPenSwitch::trackPenPosition(const PenSample &sample)
+{
     state_->penContact = sample.phase == PenPhase::Down || sample.phase == PenPhase::Move;
     const auto physicalPosition = sample.screenPixels.toPoint();
     state_->nativePenPosition = physicalPosition;
     state_->nativePenTime = GetTickCount();
     state_->nativePenSwitches = sample.signalsHeld;
-    if (!state_->sharedPosition) {
-        const auto mouse = state_->mousePosition.value_or(physicalPosition);
-        const POINT point{mouse.x(), mouse.y()};
-        state_->sharedPosition = PtInRect(&bounds, point) && !hitsToolbar(state_->toolbar, point)
-            ? mouse : physicalPosition;
-    }
-
-    const auto canvas = pixelRect(bounds);
-    // Windows can assign a new pointer ID when the same pen leaves and re-enters range.
-    // Only a real mouse handoff or a new device/canvas should start a new mapping.
-    if (!state_->penMapping || state_->mappedPenDevice != sample.device || state_->penMapping->canvas() != canvas) {
-        state_->penMapping.emplace(penInputBounds(sample.device, canvas), canvas, physicalPosition, *state_->sharedPosition);
-    }
-    const auto next = state_->penMapping->map(physicalPosition);
-    state_->mappedPenDevice = sample.device;
-    state_->sharedPosition = next;
+    state_->lastPenPosition = physicalPosition;
     state_->penMouseSequence = state_->mouseSequence;
 
-    if (!state_->syncScheduled && !onToolbar && !state_->penContact && !state_->nativePenSwitches) {
+    if (!state_->syncScheduled && !state_->penContact && !state_->nativePenSwitches) {
         state_->syncScheduled = true;
         QTimer::singleShot(sample.phase == PenPhase::Up ? 0 : CursorSyncIntervalMs, this, [this] {
             state_->syncScheduled = false;
             syncCursor();
         });
     }
-    return next;
 }
 
 void DesktopPenSwitch::syncCursor()
 {
-    if (!active() || !state_->penSelected || !state_->sharedPosition || state_->mouseSwitched
+    if (!active() || !state_->penSelected || !state_->lastPenPosition || state_->mouseSwitched
         || state_->mouseButtons || state_->mouseSequence != state_->penMouseSequence
-        || state_->penContact || state_->nativePenSwitches || state_->penOnToolbar
+        || state_->penContact || state_->nativePenSwitches
         || QApplication::activePopupWidget() || QApplication::activeModalWidget())
         return;
     if (state_->scene == Scene::Whiteboard) {
@@ -515,12 +465,12 @@ void DesktopPenSwitch::syncCursor()
     }
 
     // Update only the cursor location. Windows still delivers every real mouse event to its target.
-    const auto position = *state_->sharedPosition;
+    const auto position = *state_->lastPenPosition;
     const POINT target{position.x(), position.y()};
-    if (!contains(state_->overlay, target) || hitsToolbar(state_->toolbar, target))
+    if (!contains(state_->overlay, target) && !hitsToolbar(state_->toolbar, target))
         return;
     POINT current{};
-    if (!GetPhysicalCursorPos(&current) || hitsToolbar(state_->toolbar, current))
+    if (!GetPhysicalCursorPos(&current))
         return;
     if (current.x != target.x || current.y != target.y) {
         state_->cursorMove = position;
@@ -530,7 +480,6 @@ void DesktopPenSwitch::syncCursor()
             return;
         }
     }
-    state_->mousePosition = position;
 }
 
 LRESULT CALLBACK DesktopPenSwitch::observeMouse(int code, WPARAM type, LPARAM data)
@@ -567,7 +516,6 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
     if (!mouseAction(type))
         return;
     ++state_->mouseSequence;
-    state_->mousePosition = position;
     if (QApplication::activePopupWidget() || QApplication::activeModalWidget()
         || !contains(state_->overlay, event.pt))
         return;
@@ -582,12 +530,11 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
         });
     }
     if (state_->scene != Scene::DesktopAutomatic) {
-        if (state_->sharedPosition && !penActive) {
-            state_->sharedPosition.reset();
-            state_->penMapping.reset();
+        if (state_->lastPenPosition && !penActive) {
+            state_->lastPenPosition.reset();
             const auto revision = state_->revision;
             QTimer::singleShot(0, this, [this, revision] {
-                if (active() && state_->revision == revision && !state_->sharedPosition)
+                if (active() && state_->revision == revision && !state_->lastPenPosition)
                     switchTool_(false);
             });
         }
@@ -598,8 +545,7 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
     state_->lastMouseTime = GetTickCount();
     if (state_->tipDown || penActive)
         return;
-    state_->sharedPosition.reset();
-    state_->penMapping.reset();
+    state_->lastPenPosition.reset();
     if (!state_->penSelected)
         return;
     if (!state_->mouseSwitched) {

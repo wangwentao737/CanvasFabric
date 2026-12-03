@@ -7,6 +7,7 @@
 #include <QImage>
 #include <QRegion>
 #include <QSet>
+#include <QTimer>
 #include <QWidget>
 
 #include <functional>
@@ -40,8 +41,8 @@ public:
     ~BoardCanvas() override;
 
     std::function<void()> changed;
-    std::function<std::optional<QPoint>(const PenSample &)> sharedPenPosition;
-    std::function<bool(const PenSample &, QPointF)> penToolbar;
+    std::function<void(const PenSample &)> trackPenPosition;
+    std::function<bool(const PenSample &)> penToolbar;
     const BoardDocument &document() const;
     const BoardPage &page() const;
     int pageIndex() const;
@@ -77,7 +78,7 @@ public:
     void setSelectionColor(const QColor &color);
     void resetPenState();
     void clearPenCursor(bool keepSystemHidden = false);
-    void penFromToolbar(const PenSample &sample, QPointF mapped);
+    void penFromToolbar(const PenSample &sample);
     void connectNativeInput(bool enabled);
     void resizeDesktopPage(QSize size);
     void setDesktopCapture(bool enabled);
@@ -129,6 +130,11 @@ private:
         std::optional<Tool> temporary;
     };
 
+    struct PendingPenSample {
+        PenSample sample;
+        bool fromToolbar;
+    };
+
     struct TouchState {
         bool hadTwoFingers = false;
         bool draggingView = false;
@@ -144,7 +150,9 @@ private:
         Tool tool;
     };
 
-    void onPen(const PenSample &sample, std::optional<QPointF> mappedFromToolbar = {});
+    void onPen(const PenSample &sample, bool fromToolbar = false);
+    void processPen(const PenSample &sample, bool fromToolbar);
+    void resolveSideRelease(bool stillHeld);
     void tracePenRoute(const PenSample &sample, PenPhase phase, QPointF position, Tool tool, QStringView route);
     PenPhase eraserPhase(const PenSample &sample, Tool tool, bool eraserPressed, bool sideEraser);
     QPushButton *selectionButtonAt(QPointF local) const;
@@ -199,6 +207,9 @@ private:
     bool lightEraseContact_ = false;
     std::optional<quint32> lightEraseAwaitingRelease_;
     std::optional<PenTraceFrame> lastPenTrace_;
+    QTimer sideReleaseTimer_;
+    QList<PendingPenSample> pendingSideSamples_;
+    quint32 pendingSideMask_ = 0;
     bool suppressPenUntilUp_ = false;
     bool desktop_ = false;
     bool desktopCapture_ = false;

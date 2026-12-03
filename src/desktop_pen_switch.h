@@ -27,9 +27,9 @@ public:
     void setRawDiagnostic(std::function<void(const QString &)> report);
     void receiveRawInput(HRAWINPUT handle);
     void forgetDevice(HANDLE handle);
-    std::optional<QPoint> penOnToolbar(HWND toolbar, const PenSample &sample);
+    void penOnToolbar(HWND toolbar, const PenSample &sample);
     std::function<void()> mouseOnToolbar;
-    std::optional<QPoint> penPosition(const PenSample &sample);
+    void penPosition(const PenSample &sample);
 
 private:
     struct State;
@@ -40,7 +40,7 @@ private:
     void selectPen();
     void syncCursor();
     bool updateRawRegistration(bool wanted);
-    std::optional<QPoint> mappedPenPosition(const PenSample &sample, bool onToolbar);
+    void trackPenPosition(const PenSample &sample);
 
     SwitchTool switchTool_;
     std::function<void(const QString &)> rawDiagnostic_;

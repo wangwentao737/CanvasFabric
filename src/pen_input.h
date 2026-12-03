@@ -42,6 +42,7 @@ struct PenSample {
 
 QString penSignalName(quint32 signal);
 QString penSignalList(quint32 mask);
+QPointF localPenPosition(const QWidget &widget, QPointF screenPixels);
 int comparePenFrames(quint64 performance, quint32 frame, quint64 previousPerformance, quint32 previousFrame);
 
 class PenInput final : public QAbstractNativeEventFilter {
