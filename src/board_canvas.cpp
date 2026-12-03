@@ -1021,7 +1021,10 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
     // Coalesced hover positions lack a raw pressure reading and cannot prove a lift.
     if (sample.phase == PenPhase::Hover && sample.historical && !sample.rawPressure)
         return;
-    if (QApplication::activePopupWidget() || QApplication::activeModalWidget()) {
+    const bool popupActive = QApplication::activePopupWidget();
+    if (popupActive || QApplication::activeModalWidget()) {
+        if (popupActive && penToolbar)
+            penToolbar(sample);
         clearPenCursor();
         return;
     }
