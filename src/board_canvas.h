@@ -14,18 +14,23 @@
 #include <functional>
 
 class QContextMenuEvent;
+class QLineEdit;
 class QKeyEvent;
+class QLabel;
+class QFrame;
 class QMouseEvent;
 class QPaintEvent;
+class QPlainTextEdit;
 class QPushButton;
 class QResizeEvent;
 class QTouchEvent;
+class QToolButton;
 class QWheelEvent;
 
 namespace canvasfabric {
 
 enum class InputMode { Hand, Pen };
-enum class Tool { Pen, Line, Rectangle, Ellipse, WholeEraser, PointEraser, RectangleSelection, Lasso, Cursor, Laser };
+enum class Tool { Pen, Line, Rectangle, Ellipse, WholeEraser, PointEraser, RectangleSelection, Lasso, Cursor, Laser, Text };
 inline const QColor DefaultLaserColor(230, 44, 65);
 
 struct SideBindings {
@@ -87,9 +92,12 @@ public:
     void updateDesktopInputStyle();
     void resizeDesktopPage(QSize size);
     void setDesktopCapture(bool enabled);
+    void finishTextEdit(bool apply = true);
 
 protected:
     bool event(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    bool nativeEvent(const QByteArray &type, void *message, qintptr *result) override;
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
@@ -103,7 +111,27 @@ private:
     friend class BoardEditingTest;
 
     enum class Source { None, Mouse, Touch, Pen };
-    enum class Action { None, Draw, Erase, Select, Move, Scale, Laser };
+    enum class Action { None, Draw, Erase, Select, Move, Scale, Laser, Text };
+
+    struct TextEdit {
+        BoardObject object;
+        QUuid page;
+        QFrame *frame;
+        QFrame *format;
+        QFrame *sizeMenu;
+        QPlainTextEdit *editor;
+        QLineEdit *size;
+        QToolButton *sizeToggle;
+        QToolButton *bold;
+        QToolButton *italic;
+        QToolButton *underline;
+        int initialSize;
+        quintptr previousWindow = 0;
+        quint32 penPointer = 0;
+        QPointer<QWidget> penTarget;
+
+        int pixelSize() const;
+    };
 
     struct LaserStroke {
         QColor color;
@@ -134,6 +162,8 @@ private:
         QHash<QUuid, QPainterPath> wholeEraseOutlines;
         qreal eraseRadius = 0;
         bool eraseChanged = false;
+        bool textDragging = false;
+        bool textDragOnly = false;
     };
 
     struct PenState {
@@ -169,12 +199,19 @@ private:
     QPushButton *selectionButtonAt(QPointF local) const;
     void setPenCursor(QPointF position, Tool tool);
     QRect penCursorBounds() const;
+    void updateSelectionPenFeedback();
     void touch(QTouchEvent &event);
     void start(Source source, QPointF local, std::optional<qreal> pressure, Tool tool, bool startNewSelection = false);
     void move(QPointF local, std::optional<qreal> pressure);
     void finish(QPointF local, bool includeEndpoint = true);
     void cancel();
     void clearSelection();
+    QRectF textDragRect(const Gesture &gesture) const;
+    void openTextEditor(QPointF position, QRectF region = {});
+    QWidget *textEditorPanelAt(QPointF local) const;
+    void positionTextEditor();
+    bool handleTextEditorPen(const PenSample &sample);
+    QColor inkColor() const;
     void addLaserPoint(QPointF point, bool first);
     void clearLaserStrokes();
     QRect laserPaintBounds(QRectF modelBounds) const;
@@ -189,6 +226,7 @@ private:
     void ensureEraseLayer();
     void maskErasedSegment(QPointF from, QPointF to);
     void announce(const QRegion &dirty = {});
+    void panWithMouse(QPointF local);
     void zoomAt(QPointF local, qreal factor);
     QTransform transform() const;
     QPointF modelPosition(QPointF local) const;
@@ -214,6 +252,8 @@ private:
     qreal eraserRadius_ = 14;
     qreal zoom_ = 1;
     QPointF pan_;
+    std::optional<QPointF> mousePan_;
+    std::optional<TextEdit> textEdit_;
     std::optional<QPointF> penCursor_;
     Tool penCursorTool_ = Tool::Pen;
     QPointer<QPushButton> penButton_;
@@ -241,6 +281,8 @@ private:
     QSet<QUuid> selection_;
     QPainterPath selectionPath_;
     QWidget *selectionBar_ = nullptr;
+    QLabel *selectionPenPoint_ = nullptr;
+    QPointer<QPushButton> hoveredSelectionButton_;
 };
 
 } // namespace canvasfabric

@@ -10,10 +10,14 @@
 #include <QUuid>
 
 class QPainter;
+class QFont;
 
 namespace canvasfabric {
 
-enum class ObjectKind { Stroke, Line, Rectangle, Ellipse };
+enum class ObjectKind { Stroke, Line, Rectangle, Ellipse, Text };
+inline constexpr qsizetype MaximumBoardTextLength = 4096;
+inline constexpr qreal BoardTextBoxPadding = 6;
+inline const QString BoardTextFamily = QStringLiteral("Microsoft YaHei UI");
 
 struct BoardObject {
     QUuid id = QUuid::createUuid();
@@ -21,11 +25,20 @@ struct BoardObject {
     QColor color = QColor(30, 41, 59);
     Brush brush;
     QList<InkPoint> points;
+    QString text;
+    qreal textSize = 24;
+    QSizeF textBox;
+    bool textBold = false;
+    bool textItalic = false;
+    bool textUnderline = false;
 
+    QFont textFont(int pixelSize) const;
     QPainterPath outline() const;
     QRectF approximateBounds() const;
     void transform(qreal scale, QPointF anchor, QPointF offset);
 };
+
+QStringList boardTextLines(QStringView text, const QFont &font, qreal width);
 
 struct BoardPage {
     QUuid id = QUuid::createUuid();

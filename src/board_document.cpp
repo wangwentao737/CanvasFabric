@@ -1,12 +1,16 @@
 #include "board_document.h"
+#include "ui_language.h"
+
 
 #include <QFile>
+#include <QFontMetricsF>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
 #include <QPainterPathStroker>
 #include <QSaveFile>
+#include <QTextLayout>
 
 #include <algorithm>
 #include <cmath>
@@ -27,13 +31,14 @@ QString kindName(ObjectKind kind)
     case ObjectKind::Line: return QStringLiteral("line");
     case ObjectKind::Rectangle: return QStringLiteral("rectangle");
     case ObjectKind::Ellipse: return QStringLiteral("ellipse");
+    case ObjectKind::Text: return QStringLiteral("text");
     }
     return {};
 }
 
 std::optional<ObjectKind> parseKind(const QJsonValue &value)
 {
-    for (const auto kind : {ObjectKind::Stroke, ObjectKind::Line, ObjectKind::Rectangle, ObjectKind::Ellipse}) {
+    for (const auto kind : {ObjectKind::Stroke, ObjectKind::Line, ObjectKind::Rectangle, ObjectKind::Ellipse, ObjectKind::Text}) {
         if (value.toString() == kindName(kind))
             return kind;
     }
@@ -56,14 +61,24 @@ QJsonArray writeObjects(const QList<BoardObject> &objects)
                 values.append(*point.pressure);
             points.append(values);
         }
-        output.append(QJsonObject{
+        QJsonObject node{
             {QStringLiteral("id"), object.id.toString(QUuid::WithoutBraces)},
             {QStringLiteral("kind"), kindName(object.kind)},
             {QStringLiteral("color"), object.color.name(QColor::HexArgb)},
             {QStringLiteral("width"), QJsonArray{object.brush.minimumWidth, object.brush.maximumWidth}},
             {QStringLiteral("pressureExponent"), object.brush.pressureExponent},
             {QStringLiteral("points"), points}
-        });
+        };
+        if (object.kind == ObjectKind::Text) {
+            node.insert(QStringLiteral("text"), object.text);
+            node.insert(QStringLiteral("textSize"), object.textSize);
+            if (!object.textBox.isEmpty())
+                node.insert(QStringLiteral("textBox"), QJsonArray{object.textBox.width(), object.textBox.height()});
+            node.insert(QStringLiteral("bold"), object.textBold);
+            node.insert(QStringLiteral("italic"), object.textItalic);
+            node.insert(QStringLiteral("underline"), object.textUnderline);
+        }
+        output.append(node);
     }
     return output;
 }
@@ -88,9 +103,17 @@ std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUui
         if (id.isNull() || seen.contains(id) || !kind || !color.isValid()
             || width.size() != 2 || !isNumberIn(width.at(0), 0.001, MaximumCoordinate)
             || !isNumberIn(width.at(1), width.at(0).toDouble(), MaximumCoordinate)
-            || !isNumberIn(curve, 0.01, 20) || points.isEmpty()
-            || (*kind != ObjectKind::Stroke && points.size() != 2))
+            || !isNumberIn(curve, 0.01, 20) || points.isEmpty())
             return std::nullopt;
+        const auto text = node.value(QStringLiteral("text")).toString();
+        const auto textSize = node.value(QStringLiteral("textSize"));
+        if (*kind == ObjectKind::Text) {
+            if (points.size() != 1 || text.size() > MaximumBoardTextLength || text.trimmed().isEmpty()
+                || !isNumberIn(textSize, 0.001, MaximumCoordinate))
+                return std::nullopt;
+        } else if (*kind != ObjectKind::Stroke && points.size() != 2) {
+            return std::nullopt;
+        }
         seen.insert(id);
         QList<InkPoint> samples;
         samples.reserve(points.size());
@@ -106,8 +129,28 @@ std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUui
                 sample.pressure = coordinates.at(2).toDouble();
             samples.append(sample);
         }
-        objects.append({id, *kind, color,
-                         {width.at(0).toDouble(), width.at(1).toDouble(), curve.toDouble()}, std::move(samples)});
+        BoardObject object;
+        object.id = id;
+        object.kind = *kind;
+        object.color = color;
+        object.brush = {width.at(0).toDouble(), width.at(1).toDouble(), curve.toDouble()};
+        object.points = std::move(samples);
+        if (*kind == ObjectKind::Text) {
+            object.text = text;
+            object.textSize = textSize.toDouble();
+            const auto box = node.value(QStringLiteral("textBox"));
+            if (!box.isUndefined()) {
+                const auto dimensions = box.toArray();
+                if (dimensions.size() != 2 || !isNumberIn(dimensions.at(0), 0.001, MaximumCoordinate)
+                    || !isNumberIn(dimensions.at(1), 0.001, MaximumCoordinate))
+                    return std::nullopt;
+                object.textBox = QSizeF(dimensions.at(0).toDouble(), dimensions.at(1).toDouble());
+            }
+            object.textBold = node.value(QStringLiteral("bold")).toBool();
+            object.textItalic = node.value(QStringLiteral("italic")).toBool();
+            object.textUnderline = node.value(QStringLiteral("underline")).toBool();
+        }
+        objects.append(std::move(object));
     }
     return objects;
 }
@@ -298,8 +341,60 @@ struct EraserSweep {
 
 } // namespace
 
+QStringList boardTextLines(QStringView text, const QFont &font, qreal width)
+{
+    QStringList lines;
+    for (const auto paragraph : text.split(u'\n')) {
+        auto plain = paragraph.toString().replace(u'\t', QStringLiteral("    "));
+        if (width <= 0 || plain.isEmpty()) {
+            lines.append(std::move(plain));
+            continue;
+        }
+        QTextLayout layout(plain, font);
+        QTextOption options;
+        options.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        layout.setTextOption(options);
+        layout.beginLayout();
+        for (auto line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+            line.setLineWidth(width);
+            lines.append(plain.mid(line.textStart(), line.textLength()));
+        }
+        layout.endLayout();
+    }
+    return lines;
+}
+
+QFont BoardObject::textFont(int pixelSize) const
+{
+    QFont font(BoardTextFamily);
+    font.setPixelSize(pixelSize);
+    font.setBold(textBold);
+    font.setItalic(textItalic);
+    font.setUnderline(textUnderline);
+    return font;
+}
+
 QPainterPath BoardObject::outline() const
 {
+    if (kind == ObjectKind::Text && !points.isEmpty()) {
+        constexpr int referenceSize = 64;
+        auto font = textFont(referenceSize);
+        font.setUnderline(false);
+        const QFontMetricsF metrics(font);
+        QPainterPath letters;
+        letters.setFillRule(Qt::WindingFill);
+        qreal baseline = metrics.ascent();
+        const qreal scale = textSize / referenceSize;
+        const qreal width = textBox.isEmpty() ? 0 : textBox.width() / scale;
+        for (const auto &line : boardTextLines(text, font, width)) {
+            letters.addText(QPointF(0, baseline), font, line);
+            if (textUnderline && !line.trimmed().isEmpty())
+                letters.addRect(0, baseline + metrics.underlinePos(), metrics.horizontalAdvance(line), metrics.lineWidth());
+            baseline += metrics.lineSpacing();
+        }
+        const auto origin = points.constFirst().position;
+        return QTransform::fromTranslate(origin.x(), origin.y()).scale(scale, scale).map(letters);
+    }
     if (kind == ObjectKind::Stroke || points.size() < 2)
         return inkOutline(points, brush);
     if (points.first().position == points.last().position)
@@ -316,6 +411,8 @@ QRectF BoardObject::approximateBounds() const
 {
     if (points.isEmpty())
         return {};
+    if (kind == ObjectKind::Text)
+        return outline().boundingRect();
     auto left = points.constFirst().position.x();
     auto right = left;
     auto top = points.constFirst().position.y();
@@ -334,8 +431,14 @@ void BoardObject::transform(qreal scale, QPointF anchor, QPointF offset)
 {
     for (auto &point : points)
         point.position = anchor + (point.position - anchor) * scale + offset;
-    brush.minimumWidth *= scale;
-    brush.maximumWidth *= scale;
+    if (kind == ObjectKind::Text) {
+        textSize *= scale;
+        if (!textBox.isEmpty())
+            textBox *= scale;
+    } else {
+        brush.minimumWidth *= scale;
+        brush.maximumWidth *= scale;
+    }
 }
 
 const BoardDocument &BoardHistory::document() const { return current_.document; }
@@ -414,8 +517,7 @@ bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal r
                   QRectF *changedBounds)
 {
     const EraserSweep sweep{from, to, radius};
-    const auto outlineOfSweep = wholeObject ? inkOutline({{from, {}}, {to, {}}}, {2 * radius, 2 * radius, 1})
-                                            : QPainterPath{};
+    std::optional<QPainterPath> outlineOfSweep;
     const auto bounds = QRectF(from, to).normalized().adjusted(-radius, -radius, radius, radius);
     bool changed = false;
     for (qsizetype index = objects.size(); index > 0;) {
@@ -424,9 +526,11 @@ bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal r
         const auto objectBounds = object.approximateBounds();
         if (!bounds.intersects(objectBounds))
             continue;
-        if (wholeObject) {
+        if (wholeObject || object.kind == ObjectKind::Text) {
+            if (!outlineOfSweep)
+                outlineOfSweep = inkOutline({{from, {}}, {to, {}}}, {2 * radius, 2 * radius, 1});
             const auto outline = object.outline();
-            if (outlineOfSweep.intersects(outline)) {
+            if (outlineOfSweep->intersects(outline)) {
                 if (changedBounds)
                     *changedBounds = changedBounds->united(outline.boundingRect());
                 objects.removeAt(index);
@@ -528,7 +632,7 @@ bool saveBoard(const QString &fileName, const BoardDocument &document, QString &
         {QStringLiteral("pages"), pages}
     }).toJson(QJsonDocument::Compact);
     if (contents.size() > MaximumFileBytes) {
-        error = QStringLiteral("工程超过 64 MiB。");
+        error = uiText("工程超过 64 MiB。");
         return false;
     }
     QSaveFile file(fileName);
@@ -548,20 +652,20 @@ std::optional<BoardDocument> openBoard(const QString &fileName, QString &error)
     }
     const auto contents = file.read(MaximumFileBytes + 1);
     if (contents.size() > MaximumFileBytes) {
-        error = QStringLiteral("工程超过 64 MiB。");
+        error = uiText("工程超过 64 MiB。");
         return std::nullopt;
     }
     QJsonParseError parse;
     const auto root = QJsonDocument::fromJson(contents, &parse).object();
     if (parse.error != QJsonParseError::NoError || root.value(QStringLiteral("format")) != QStringLiteral("CanvasFabric")) {
-        error = QStringLiteral("无法读取 CanvasFabric 工程。");
+        error = uiText("无法读取 CanvasFabric 工程。");
         return std::nullopt;
     }
     if (root.value(QStringLiteral("version")) != FormatVersion) {
-        error = QStringLiteral("此版本无法打开该工程格式。");
+        error = uiText("此版本无法打开该工程格式。");
         return std::nullopt;
     }
-    error = QStringLiteral("板页或对象数据不完整。");
+    error = uiText("板页或对象数据不完整。");
     const auto nodes = root.value(QStringLiteral("pages")).toArray();
     if (nodes.isEmpty())
         return std::nullopt;

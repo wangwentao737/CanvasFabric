@@ -1,4 +1,6 @@
 #include "desktop_pen_switch.h"
+#include "ui_language.h"
+
 #include "pen_input.h"
 
 #include <QApplication>
@@ -248,7 +250,7 @@ bool DesktopPenSwitch::start(HWND toolbar, Scene scene)
     if (scene == Scene::DesktopAutomatic || rawDiagnostic_) {
         const bool registered = updateRawRegistration(true);
         if (!registered && rawDiagnostic_)
-            rawDiagnostic_(QStringLiteral("后台数位器 Raw Input · 注册失败（%1）").arg(GetLastError()));
+            rawDiagnostic_(uiText("后台数位器 Raw Input · 注册失败（%1）").arg(GetLastError()));
         if (!registered && scene == Scene::DesktopAutomatic) {
             stop();
             return false;
@@ -312,7 +314,7 @@ void DesktopPenSwitch::setRawDiagnostic(std::function<void(const QString &)> rep
     if (active()) {
         const bool registered = updateRawRegistration(state_->scene == Scene::DesktopAutomatic || bool(rawDiagnostic_));
         if (!registered && rawDiagnostic_)
-            rawDiagnostic_(QStringLiteral("后台数位器 Raw Input · 注册失败（%1）").arg(GetLastError()));
+            rawDiagnostic_(uiText("后台数位器 Raw Input · 注册失败（%1）").arg(GetLastError()));
     }
 }
 
@@ -376,9 +378,9 @@ void DesktopPenSwitch::receiveRawInput(HRAWINPUT handle)
                 || before->eraser != sample->eraser || before->inRange != sample->inRange
                 || now - device.lastDiagnostic >= 250) {
                 device.lastDiagnostic = now;
-                rawDiagnostic_(QStringLiteral("后台数位器 Raw Input · 设备 0x%1 · 0D:42=%2 0D:44=%3 0D:45=%4 · 原始压力 %5")
+                rawDiagnostic_(uiText("后台数位器 Raw Input · 设备 0x%1 · 0D:42=%2 0D:44=%3 0D:45=%4 · 原始压力 %5")
                     .arg(reinterpret_cast<quintptr>(header.hDevice), 0, 16).arg(sample->tip).arg(sample->barrel).arg(sample->eraser)
-                    .arg(sample->pressure ? QString::number(*sample->pressure) : QStringLiteral("无")));
+                    .arg(sample->pressure ? QString::number(*sample->pressure) : uiText("无")));
             }
         }
         if (state_->scene == Scene::DesktopAutomatic)
@@ -410,7 +412,7 @@ void DesktopPenSwitch::handleDigitizerSample(HANDLE device, const DigitizerSampl
         // Keep the overlay ready for the next stroke until real mouse input takes over.
         syncCursor();
         if (rawDiagnostic_ && state_->penSelected && !state_->mouseSwitched)
-            rawDiagnostic_(QStringLiteral("批注输入 · 笔离开感应范围，保留批注窗口命中"));
+            rawDiagnostic_(uiText("批注输入 · 笔离开感应范围，保留批注窗口命中"));
     }
 }
 
@@ -591,7 +593,7 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
         if (!(style & WS_EX_TRANSPARENT))
             SetWindowLongPtrW(state_->overlay, GWL_EXSTYLE, style | WS_EX_TRANSPARENT);
         if (rawDiagnostic_)
-            rawDiagnostic_(QStringLiteral("批注输入 · 鼠标接手，切换窗口命中（消息 0x%1）").arg(type, 0, 16));
+            rawDiagnostic_(uiText("批注输入 · 鼠标接手，切换窗口命中（消息 0x%1）").arg(type, 0, 16));
         // Complete Qt's state transition after the native hook has returned.
         selectCursor();
     }
@@ -630,7 +632,7 @@ void DesktopPenSwitch::selectPen(bool penButtonActive)
             SetWindowLongPtrW(state_->overlay, GWL_EXSTYLE, style & ~WS_EX_TRANSPARENT);
         }
         if (rawDiagnostic_)
-            rawDiagnostic_(QStringLiteral("批注输入 · 笔活动恢复窗口命中，取消待生效的光标切换"));
+            rawDiagnostic_(uiText("批注输入 · 笔活动恢复窗口命中，取消待生效的光标切换"));
     }
     if (state_->cursorPending) {
         ++state_->revision;
@@ -639,7 +641,7 @@ void DesktopPenSwitch::selectPen(bool penButtonActive)
     if (!state_->penSelected) {
         switchTool_(true);
         if (rawDiagnostic_ && state_->penSelected)
-            rawDiagnostic_(QStringLiteral("批注输入 · 笔活动恢复窗口命中"));
+            rawDiagnostic_(uiText("批注输入 · 笔活动恢复窗口命中"));
     }
 }
 

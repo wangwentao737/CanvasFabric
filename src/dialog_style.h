@@ -1,4 +1,6 @@
 #pragma once
+#include "ui_language.h"
+
 
 #include <QComboBox>
 #include <QDialog>
@@ -150,11 +152,11 @@ inline QString chooseCanvasFile(QWidget *parent, const QString &title, const QSt
     dialog.setDefaultSuffix(suffix);
     dialog.setNameFilter(filter);
     dialog.setViewMode(QFileDialog::Detail);
-    dialog.setLabelText(QFileDialog::LookIn, QStringLiteral("位置"));
-    dialog.setLabelText(QFileDialog::FileName, QStringLiteral("文件名"));
-    dialog.setLabelText(QFileDialog::FileType, QStringLiteral("文件类型"));
-    dialog.setLabelText(QFileDialog::Accept, mode == QFileDialog::AcceptSave ? QStringLiteral("保存") : QStringLiteral("打开"));
-    dialog.setLabelText(QFileDialog::Reject, QStringLiteral("取消"));
+    dialog.setLabelText(QFileDialog::LookIn, uiText("位置"));
+    dialog.setLabelText(QFileDialog::FileName, uiText("文件名"));
+    dialog.setLabelText(QFileDialog::FileType, uiText("文件类型"));
+    dialog.setLabelText(QFileDialog::Accept, mode == QFileDialog::AcceptSave ? uiText("保存") : uiText("打开"));
+    dialog.setLabelText(QFileDialog::Reject, uiText("取消"));
     if (!suggested.isEmpty()) {
         const QFileInfo file(suggested);
         if (file.isAbsolute())

@@ -1,6 +1,6 @@
 # CanvasFabric 白板开发文档
 
-更新于 2026 年 12 月 3 日。CanvasFabric 面向 Windows x64，采用 C++20、Qt 6 Widgets 和 CMake。首版提供独立白板、屏幕批注、可编辑工程及单页 PDF。
+更新于 2026 年 12 月 4 日。CanvasFabric 面向 Windows x64，采用 C++20、Qt 6 Widgets 和 CMake。提供独立白板、屏幕批注、可编辑工程及单页 PDF。
 
 ## 当前进度与验收版
 
@@ -14,14 +14,14 @@
 | 4. 截图与导出 | PNG 截图，A4 单页 PDF 的预览、当前板页、全部板页合排与屏幕背景选项 | 在最终便携包上复测实际桌面截图和 PDF |
 | 5. 集成与发布 | Windows x64 便携打包、隔离桌面启动与关闭、可勾选复测清单 | 凡画热插拔、多屏混合缩放、全新 Windows。凡画验收后集中测高漫 WH851 |
 
-复测使用同一个 **v0.1.0 Windows x64 便携包**。完整解压 ZIP 后，运行 `bin/CanvasFabric.exe`。
+复测使用同一个 **v0.2.0 Windows x64 便携包**。完整解压 ZIP 后，运行 `bin/CanvasFabric.exe`。
 
-- [GitHub Release](https://github.com/wangwentao737/CanvasFabric/releases/tag/v0.1.0)
-- [本地便携包 EXE](dist/release-v0.1.0/CanvasFabric/bin/CanvasFabric.exe)
-- [本地 Windows x64 便携 ZIP](dist/release-v0.1.0/CanvasFabric-0.1.0-win-x64.zip)
+- [GitHub Release](https://github.com/wangwentao737/CanvasFabric/releases/tag/v0.2.0)
+- [本地便携包 EXE](dist/release-v0.2.0/CanvasFabric/bin/CanvasFabric.exe)
+- [本地 Windows x64 便携 ZIP](dist/release-v0.2.0/CanvasFabric-0.2.0-win-x64.zip)
 - [凡画 S1 Pro 可勾选复测清单](<CanvasFabric 凡画复测清单.html>)
 
-连续按 B 套索的窗口命中修复已通过隔离桌面定向对照。v0.1.0 包含新版浮动工具栏、白板背景和激光笔。
+v0.2.0 加入画布内文本编辑和白板中键平移。文本可用单击或拖动创建，默认字号为 24，支持加粗、斜体和下划线。工具栏可单击收放，三级菜单从旁侧展开。清空操作位于「橡皮」菜单，可撤销。界面跟随 Windows 显示语言切换简体中文或英文，主程序每个 Windows 会话只运行一个实例。
 
 ## 已实现的交互
 
@@ -32,7 +32,7 @@
 | 场景 | 手模式 | 笔模式 |
 | --- | --- | --- |
 | 独立白板或黑板 | 笔、单指或鼠标主键拖动使用当前工具。双指平移、缩放，第二指加入时取消误触起笔 | 笔可以写、擦除及框选。鼠标和触控板可操作控件和视图，触摸画布不落墨 |
-| 屏幕批注 | 画笔及编辑工具接收笔、手指和鼠标。手动选光标后操作原窗口，保留批注 | 笔使用当前批注工具。光标和画笔可在工具栏手动切换。开启「自动切换（验收）」后，交替使用笔与鼠标时自动切换 |
+| 屏幕批注 | 画笔及编辑工具接收笔、手指和鼠标。手动选光标后操作原窗口，保留批注 | 笔使用当前批注工具。光标和画笔可在工具栏手动切换。开启「按设备自动切换」后，交替使用笔与鼠标时自动切换 |
 
 屏幕批注的验收标准是笔只批注，鼠标和触控板仍可操作原窗口。两类设备可以先后使用。关注切换后的第一笔、首次点击和首次滚动。浮条按钮本身可点，按钮间隙按实际窗口命中交给原窗口。
 
@@ -92,11 +92,11 @@
 在项目根目录使用 Windows x64、Visual Studio 2022、CMake 和 Qt 6.8.3 MSVC x64。路径指向项目中准备的 Qt SDK。
 
 ~~~powershell
-cmake -S . -B build/release-v0.1.0 -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$PWD/.deps/Qt/6.8.3/msvc2022_64"
-cmake --build build/release-v0.1.0 --config Release
-ctest --test-dir build/release-v0.1.0 -C Release --output-on-failure
-cmake --install build/release-v0.1.0 --config Release --prefix "$PWD/dist/release-v0.1.0/CanvasFabric"
-cpack --config build/release-v0.1.0/CPackConfig.cmake -C Release -B "$PWD/dist/release-v0.1.0"
+cmake -S . -B build/release-v0.2.0 -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$PWD/.deps/Qt/6.8.3/msvc2022_64"
+cmake --build build/release-v0.2.0 --config Release
+ctest --test-dir build/release-v0.2.0 -C Release --output-on-failure
+cmake --install build/release-v0.2.0 --config Release --prefix "$PWD/dist/release-v0.2.0/CanvasFabric"
+cpack --config build/release-v0.2.0/CPackConfig.cmake -C Release -B "$PWD/dist/release-v0.2.0"
 ~~~
 
 复测时使用同一版本的 EXE 和清单。通过的项目勾选，失败或尚未测试的项目留空并写备注。清单在当前浏览器中保存进度，可导出文本。发生输入问题时，在主程序点「设置 → 记录笔输入（30 秒）」，复现后点「结束记录并保存笔输入」或等待自动保存。日志位于 EXE 同目录，文件名以 `CanvasFabric-笔输入-` 开头。备注包含时间、场景、设备、按键、屏幕缩放和异常发生在落笔、拖动或抬笔的哪一步。

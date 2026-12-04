@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CanvasFabric VERSION 0.1.0 LANGUAGES CXX)
+project(CanvasFabric VERSION 0.2.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CTest)
@@ -15,6 +15,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
 
 add_library(canvasfabric_pen STATIC
+    src/ui_language.cpp
+    src/ui_language.h
     src/pen_input.cpp
     src/pen_input.h
     src/ink_geometry.cpp

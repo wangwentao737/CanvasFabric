@@ -1,4 +1,6 @@
 #include "desktop_pointer_probe.h"
+#include "ui_language.h"
+
 
 #include <utility>
 
@@ -54,9 +56,9 @@ bool DesktopPointerProbe::start(HWND receiver, QRect monitorPixels, QRect panelP
     rawRegistered_ = RegisterRawInputDevices(digitizers, 2, sizeof(RAWINPUTDEVICE)) != FALSE;
     const auto rawError = rawRegistered_ ? ERROR_SUCCESS : GetLastError();
     if (!hook_)
-        report_(QStringLiteral("兼容鼠标消息观察启动失败，Win32 错误 %1。").arg(hookError));
+        report_(uiText("兼容鼠标消息观察启动失败，Win32 错误 %1。").arg(hookError));
     if (!rawRegistered_)
-        report_(QStringLiteral("后台 Raw Input 注册失败，Win32 错误 %1。").arg(rawError));
+        report_(uiText("后台 Raw Input 注册失败，Win32 错误 %1。").arg(rawError));
     return active();
 }
 
@@ -108,16 +110,16 @@ void DesktopPointerProbe::observe(WPARAM type, const MSLLHOOKSTRUCT &event)
     constexpr ULONG_PTR signatureMask = 0xFFFFFF00;
     constexpr ULONG_PTR touchBit = 0x80;
     const auto source = (event.dwExtraInfo & signatureMask) == signature
-        ? (event.dwExtraInfo & touchBit ? QStringLiteral("触摸标记") : QStringLiteral("数位笔标记"))
-        : QStringLiteral("无数位笔标记");
+        ? (event.dwExtraInfo & touchBit ? uiText("触摸标记") : uiText("数位笔标记"))
+        : uiText("无数位笔标记");
     if (type == WM_MOUSEMOVE && source == lastSource_ && event.time - lastMove_ < 250)
         return;
     if (type == WM_MOUSEMOVE)
         lastMove_ = event.time;
     lastSource_ = source;
-    post(QStringLiteral("兼容鼠标消息 · %1 · %2%3")
+    post(uiText("兼容鼠标消息 · %1 · %2%3")
              .arg(source, QString::fromUtf8(action),
-                  event.flags & LLMHF_INJECTED ? QStringLiteral(" · 系统标记为注入") : QString{}));
+                  event.flags & LLMHF_INJECTED ? uiText(" · 系统标记为注入") : QString{}));
 }
 
 void DesktopPointerProbe::observeRawInput(HRAWINPUT input)
@@ -134,7 +136,7 @@ void DesktopPointerProbe::observeRawInput(HRAWINPUT input)
     if (lastRawReport_.contains(device) && now - lastRawReport_.value(device) < 250)
         return;
     lastRawReport_.insert(device, now);
-    post(QStringLiteral("后台数位器 Raw Input · 设备 0x%1").arg(device, 0, 16));
+    post(uiText("后台数位器 Raw Input · 设备 0x%1").arg(device, 0, 16));
 }
 
 void DesktopPointerProbe::post(QString text)

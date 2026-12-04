@@ -1,4 +1,6 @@
 #include "board_export.h"
+#include "ui_language.h"
+
 #include "dialog_style.h"
 
 #include <QCheckBox>
@@ -123,7 +125,7 @@ bool writePdf(const QString &fileName, const Sheet &sheet, const QList<ExportTil
     bool painted = false;
     {
         QPdfWriter writer(&file);
-        writer.setTitle(QStringLiteral("CanvasFabric 板书"));
+        writer.setTitle(uiText("CanvasFabric 板书"));
         writer.setCreator(QStringLiteral("CanvasFabric"));
         writer.setResolution(300);
         if (writer.setPageLayout(QPageLayout(QPageSize(QPageSize::A4), sheet.orientation,
@@ -136,7 +138,7 @@ bool writePdf(const QString &fileName, const Sheet &sheet, const QList<ExportTil
         }
     }
     if (!painted || file.error() != QFileDevice::NoError) {
-        error = file.error() != QFileDevice::NoError ? file.errorString() : QStringLiteral("无法绘制 PDF。");
+        error = file.error() != QFileDevice::NoError ? file.errorString() : uiText("无法绘制 PDF。");
         return false;
     }
     if (!file.commit()) {
@@ -197,11 +199,11 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     currentPage = std::clamp(currentPage, 0, static_cast<int>(tiles.size() - 1));
     const bool desktop = tiles.at(currentPage).desktop;
     QDialog dialog(parent);
-    dialog.setWindowTitle(QStringLiteral("导出单页 PDF"));
+    dialog.setWindowTitle(uiText("导出单页 PDF"));
     styleCanvasDialog(dialog, QSize(875, 620));
     auto *layout = canvasDialogLayout(dialog, dialog.windowTitle(),
-        desktop ? QStringLiteral("可只保存墨迹，也可把桌面背景一并导出。")
-                : QStringLiteral("当前板页或全部板页均排入一张 A4 纸。"));
+        desktop ? uiText("可只保存墨迹，也可把桌面背景一并导出。")
+                : uiText("当前板页或全部板页均排入一张 A4 纸。"));
     auto *body = new QHBoxLayout;
     body->setSpacing(12);
     layout->addLayout(body, 1);
@@ -217,25 +219,25 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     options->setSpacing(10);
     body->addWidget(optionsCard);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Save)->setText(QStringLiteral("保存 PDF…"));
-    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+    buttons->button(QDialogButtonBox::Save)->setText(uiText("保存 PDF…"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(uiText("取消"));
     layout->addWidget(buttons);
 
     auto *range = new CanvasComboBox(optionsCard);
-    range->addItem(QStringLiteral("当前板页"));
-    range->addItem(QStringLiteral("全部板页合为一页"));
-    auto *background = new QCheckBox(QStringLiteral("包含当前屏幕背景"), optionsCard);
-    auto *retry = new QPushButton(QStringLiteral("重新捕获"), optionsCard);
+    range->addItem(uiText("当前板页"));
+    range->addItem(uiText("全部板页合为一页"));
+    auto *background = new QCheckBox(uiText("包含当前屏幕背景"), optionsCard);
+    auto *retry = new QPushButton(uiText("重新捕获"), optionsCard);
     auto *color = new CanvasComboBox(optionsCard);
-    color->addItem(QStringLiteral("浅色底"), QColor(Qt::white));
-    color->addItem(QStringLiteral("深色底"), QColor(24, 29, 35));
-    auto *optionTitle = new QLabel(desktop ? QStringLiteral("背景选项") : QStringLiteral("导出范围"), optionsCard);
+    color->addItem(uiText("浅色底"), QColor(Qt::white));
+    color->addItem(uiText("深色底"), QColor(24, 29, 35));
+    auto *optionTitle = new QLabel(desktop ? uiText("背景选项") : uiText("导出范围"), optionsCard);
     optionTitle->setObjectName(QStringLiteral("dialogSection"));
     options->addWidget(optionTitle);
     if (desktop) {
         options->addWidget(background);
         options->addWidget(retry);
-        auto *colorLabel = new QLabel(QStringLiteral("纯墨迹底色"), optionsCard);
+        auto *colorLabel = new QLabel(uiText("纯墨迹底色"), optionsCard);
         colorLabel->setObjectName(QStringLiteral("dialogHint"));
         options->addWidget(colorLabel);
         options->addWidget(color);
@@ -247,7 +249,7 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     background->setVisible(desktop);
     retry->setVisible(desktop);
     color->setVisible(desktop);
-    auto *summaryTitle = new QLabel(QStringLiteral("输出规格"), optionsCard);
+    auto *summaryTitle = new QLabel(uiText("输出规格"), optionsCard);
     summaryTitle->setObjectName(QStringLiteral("dialogSection"));
     options->addWidget(summaryTitle);
     auto *summary = new QLabel(optionsCard);
@@ -272,11 +274,11 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
         retry->setEnabled(background->isChecked());
         color->setEnabled(!background->isChecked());
         buttons->button(QDialogButtonBox::Save)->setEnabled(!background->isChecked() || !backdrop.isNull());
-        const auto scope = desktop ? QStringLiteral("屏幕批注")
-            : range->currentIndex() == 1 ? QStringLiteral("第 1～%1 板页").arg(tiles.size())
-                                         : QStringLiteral("第 %1 板页").arg(currentPage + 1);
-        summary->setText(QStringLiteral("A4 %1 · 1 页\n%2\n四边留白 10 mm\n最小缩放 %3%")
-            .arg(sheet.orientation == QPageLayout::Portrait ? QStringLiteral("纵向") : QStringLiteral("横向"), scope)
+        const auto scope = desktop ? uiText("屏幕批注")
+            : range->currentIndex() == 1 ? uiText("第 1～%1 板页").arg(tiles.size())
+                                         : uiText("第 %1 板页").arg(currentPage + 1);
+        summary->setText(uiText("A4 %1 · 1 页\n%2\n四边留白 10 mm\n最小缩放 %3%")
+            .arg(sheet.orientation == QPageLayout::Portrait ? uiText("纵向") : uiText("横向"), scope)
             .arg(sheet.smallestScale * 96.0 / 25.4 * 100, 0, 'f', 1));
         preview->updatePreview(sheet, output);
     };
@@ -289,8 +291,8 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
         dialog.raise();
         refresh();
         if (backdrop.isNull())
-            QMessageBox::warning(&dialog, QStringLiteral("屏幕捕获失败"),
-                                 QStringLiteral("请重新捕获，或取消勾选屏幕背景以仅导出墨迹。"));
+            QMessageBox::warning(&dialog, uiText("屏幕捕获失败"),
+                                 uiText("请重新捕获，或取消勾选屏幕背景以仅导出墨迹。"));
     };
     QObject::connect(background, &QCheckBox::toggled, &dialog, [&](bool checked) {
         if (checked && backdrop.isNull())
@@ -303,7 +305,7 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     QObject::connect(color, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        auto path = chooseCanvasFile(&dialog, QStringLiteral("保存单页 PDF"), QStringLiteral("CanvasFabric.pdf"),
+        auto path = chooseCanvasFile(&dialog, uiText("保存单页 PDF"), QStringLiteral("CanvasFabric.pdf"),
                                      QStringLiteral("PDF (*.pdf)"), QFileDialog::AcceptSave, QStringLiteral("pdf"));
         if (path.isEmpty())
             return;
@@ -313,7 +315,7 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
         if (saveSinglePdf(path, output, error))
             dialog.accept();
         else
-            QMessageBox::warning(&dialog, QStringLiteral("PDF 写入失败"), error);
+            QMessageBox::warning(&dialog, uiText("PDF 写入失败"), error);
     });
     refresh();
     dialog.exec();
@@ -322,7 +324,7 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
 bool saveSinglePdf(const QString &fileName, const QList<ExportTile> &tiles, QString &error)
 {
     if (tiles.isEmpty()) {
-        error = QStringLiteral("没有要导出的板页。");
+        error = uiText("没有要导出的板页。");
         return false;
     }
     return writePdf(fileName, compose(tiles), tiles, error);
@@ -336,7 +338,7 @@ bool savePng(const QString &fileName, const ExportTile &tile, QString &error)
     const QSize size(std::max(1, qCeil(crop.width() * scale)), std::max(1, qCeil(crop.height() * scale)));
     QImage image(size, QImage::Format_ARGB32_Premultiplied);
     if (image.isNull()) {
-        error = QStringLiteral("无法分配截图画布。");
+        error = uiText("无法分配截图画布。");
         return false;
     }
     image.fill(Qt::transparent);
@@ -346,7 +348,7 @@ bool savePng(const QString &fileName, const ExportTile &tile, QString &error)
     painter.end();
     QSaveFile file(fileName);
     if (!file.open(QIODevice::WriteOnly) || !image.save(&file, "PNG") || !file.commit()) {
-        error = file.error() == QFileDevice::NoError ? QStringLiteral("无法编码 PNG。") : file.errorString();
+        error = file.error() == QFileDevice::NoError ? uiText("无法编码 PNG。") : file.errorString();
         return false;
     }
     return true;

@@ -1,4 +1,6 @@
 #include "board_canvas.h"
+#include "ui_language.h"
+
 
 #include <QApplication>
 #include <QBuffer>
@@ -6,20 +8,33 @@
 #include <QColorDialog>
 #include <QContextMenuEvent>
 #include <QCryptographicHash>
+#include <QFrame>
+#include <QFontMetricsF>
+#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QImage>
+#include <QInputMethod>
+#include <QIntValidator>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegion>
 #include <QSettings>
+#include <QStyle>
 #include <QTimer>
+#include <QToolButton>
+#include <QToolTip>
 #include <QTouchEvent>
+#include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QtMath>
 #include <qt_windows.h>
@@ -43,6 +58,56 @@ constexpr int LaserFadeMs = 350;
 constexpr qreal LaserMoveThreshold = 1;
 const QColor DefaultInk(35, 48, 62);
 const QColor LightInk(249, 250, 251);
+
+enum class SelectionCommand { Copy, Paste, Delete, Color };
+
+QIcon selectionCommandIcon(SelectionCommand command)
+{
+    QIcon result;
+    for (const qreal ratio : {1.0, 1.5, 2.0, 3.0}) {
+        QPixmap glyph(qRound(18 * ratio), qRound(18 * ratio));
+        glyph.setDevicePixelRatio(ratio);
+        glyph.fill(Qt::transparent);
+        QPainter painter(&glyph);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const auto ink = command == SelectionCommand::Delete ? QColor(158, 48, 62) : QColor(33, 74, 123);
+        painter.setPen(QPen(ink, 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const auto line = [&painter](std::initializer_list<QPointF> points) {
+            painter.drawPolyline(points.begin(), static_cast<int>(points.size()));
+        };
+        switch (command) {
+        case SelectionCommand::Copy:
+            painter.drawRoundedRect(QRectF(6, 6, 9.5, 9.5), 1.6, 1.6);
+            line({{3, 12}, {3, 3}, {12, 3}});
+            break;
+        case SelectionCommand::Paste:
+            line({{6, 4}, {3.5, 4}, {3.5, 16}, {14.5, 16}, {14.5, 4}, {12, 4}});
+            painter.drawRoundedRect(QRectF(6, 2.5, 6, 3.5), 1, 1);
+            line({{6.5, 9}, {11.5, 9}});
+            line({{6.5, 12.5}, {11.5, 12.5}});
+            break;
+        case SelectionCommand::Delete:
+            line({{3, 5}, {15, 5}});
+            line({{7, 5}, {7, 2.5}, {11, 2.5}, {11, 5}});
+            line({{4.5, 5}, {5.5, 15.5}, {12.5, 15.5}, {13.5, 5}});
+            line({{7.5, 8}, {7.5, 12.5}});
+            line({{10.5, 8}, {10.5, 12.5}});
+            break;
+        case SelectionCommand::Color: {
+            QPainterPath drop(QPointF(9, 2));
+            drop.cubicTo(7.5, 4.5, 3.8, 8, 3.8, 10.8);
+            drop.cubicTo(3.8, 17.5, 14.2, 17.5, 14.2, 10.8);
+            drop.cubicTo(14.2, 8, 10.5, 4.5, 9, 2);
+            painter.drawPath(drop);
+            painter.drawArc(QRectF(6.1, 8.5, 6, 5), 184 * 16, 75 * 16);
+            break;
+        }
+        }
+        painter.end();
+        result.addPixmap(glyph);
+    }
+    return result;
+}
 
 QString penSettingsKey(const QString &device)
 {
@@ -75,14 +140,14 @@ qreal magnitude(QPointF point)
     return std::hypot(point.x(), point.y());
 }
 
-QStringView penPhaseText(PenPhase phase)
+QString penPhaseText(PenPhase phase)
 {
     switch (phase) {
-    case PenPhase::Hover: return u"悬停";
-    case PenPhase::Down: return u"开始";
-    case PenPhase::Move: return u"移动";
-    case PenPhase::Up: return u"结束";
-    case PenPhase::Cancel: return u"取消";
+    case PenPhase::Hover: return uiText("悬停");
+    case PenPhase::Down: return uiText("开始");
+    case PenPhase::Move: return uiText("移动");
+    case PenPhase::Up: return uiText("结束");
+    case PenPhase::Cancel: return uiText("取消");
     }
     return {};
 }
@@ -113,16 +178,17 @@ void paintStroke(QPainter &painter, const QList<QPainterPath> &chunks, QRectF mo
 QString toolName(Tool tool)
 {
     switch (tool) {
-    case Tool::Pen: return QStringLiteral("画笔");
-    case Tool::Line: return QStringLiteral("直线");
-    case Tool::Rectangle: return QStringLiteral("矩形");
-    case Tool::Ellipse: return QStringLiteral("椭圆");
-    case Tool::WholeEraser: return QStringLiteral("整笔擦");
-    case Tool::PointEraser: return QStringLiteral("局部擦");
-    case Tool::RectangleSelection: return QStringLiteral("矩形框选");
-    case Tool::Lasso: return QStringLiteral("自由套索");
-    case Tool::Cursor: return QStringLiteral("光标");
-    case Tool::Laser: return QStringLiteral("激光笔");
+    case Tool::Pen: return uiText("画笔");
+    case Tool::Line: return uiText("直线");
+    case Tool::Rectangle: return uiText("矩形");
+    case Tool::Ellipse: return uiText("椭圆");
+    case Tool::WholeEraser: return uiText("整笔擦");
+    case Tool::PointEraser: return uiText("区域擦除");
+    case Tool::RectangleSelection: return uiText("矩形框选");
+    case Tool::Lasso: return uiText("自由套索");
+    case Tool::Cursor: return uiText("光标");
+    case Tool::Laser: return uiText("激光笔");
+    case Tool::Text: return uiText("文本");
     }
     return {};
 }
@@ -151,7 +217,6 @@ void saveSideBindings(const QString &device, const SideBindings &bindings)
 
 BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
     : QWidget(parent, desktop ? Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint
-                                   | Qt::WindowDoesNotAcceptFocus
                              : Qt::WindowFlags{}),
       input_(input),
       desktop_(desktop)
@@ -186,31 +251,49 @@ BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
     }
 
     selectionBar_ = new QWidget(this);
+    selectionBar_->setObjectName(QStringLiteral("selectionBar"));
+    selectionBar_->setAttribute(Qt::WA_StyledBackground);
     selectionBar_->setStyleSheet(QStringLiteral(
-        "QWidget { background: #f3f7fa; color: #182a38; border-radius: 5px; }"
-        "QPushButton { border: 1px solid #d3dee7; padding: 5px 8px; }"
-        "QPushButton:hover { background: #e1edf3; }"));
+        "QWidget#selectionBar { background: rgba(248,252,255,247); border: 1px solid #769dcb; border-radius: 13px; }"
+        "QPushButton { background: #e8f2ff; color: #193b60; border: 1px solid #aac4e5; border-radius: 8px; "
+            "min-height: 30px; padding: 2px 8px; font-weight: 600; }"
+        "QPushButton:hover, QPushButton[penHover=\"true\"] { background: #d6e9ff; border-color: #5786bd; }"
+        "QPushButton:pressed { background: #bed9fa; border-color: #3d71ab; }"
+        "QPushButton#selectionDelete { background: #fff0f1; color: #922c3a; border-color: #e4adb6; }"
+        "QPushButton#selectionDelete:hover, QPushButton#selectionDelete[penHover=\"true\"] { "
+            "background: #ffe0e4; border-color: #c47482; }"
+        "QPushButton#selectionDelete:pressed { background: #f8cbd2; border-color: #b85c6d; }"));
     auto *row = new QHBoxLayout(selectionBar_);
-    row->setContentsMargins(5, 5, 5, 5);
-    row->setSpacing(4);
-    const auto button = [this, row](const QString &label, std::function<void()> action) {
+    row->setContentsMargins(7, 7, 7, 7);
+    row->setSpacing(5);
+    const auto button = [this, row](SelectionCommand command, const QString &label, std::function<void()> action) {
         auto *control = new QPushButton(label, selectionBar_);
+        if (command == SelectionCommand::Delete)
+            control->setObjectName(QStringLiteral("selectionDelete"));
+        control->setIcon(selectionCommandIcon(command));
+        control->setIconSize(QSize(17, 17));
         control->setFocusPolicy(Qt::NoFocus);
         row->addWidget(control);
         connect(control, &QPushButton::clicked, selectionBar_, std::move(action));
     };
-    button(QStringLiteral("复制"), [this] { saveSelection(); });
-    button(QStringLiteral("粘贴"), [this] { pasteSelection(); });
-    button(QStringLiteral("删除"), [this] { deleteSelection(); });
-    button(QStringLiteral("改色"), [this] {
+    button(SelectionCommand::Copy, uiText("复制"), [this] { saveSelection(); });
+    button(SelectionCommand::Paste, uiText("粘贴"), [this] { pasteSelection(); });
+    button(SelectionCommand::Delete, uiText("删除"), [this] { deleteSelection(); });
+    button(SelectionCommand::Color, uiText("改色"), [this] {
         const auto selected = selectedObjects();
         if (selected.isEmpty())
             return;
-        const auto chosen = QColorDialog::getColor(selected.first().color, this, QStringLiteral("选区颜色"));
+        const auto chosen = QColorDialog::getColor(selected.first().color, this, uiText("选区颜色"));
         if (chosen.isValid())
             setSelectionColor(chosen);
     });
     selectionBar_->hide();
+    selectionPenPoint_ = new QLabel(this);
+    selectionPenPoint_->setObjectName(QStringLiteral("selectionPenPoint"));
+    selectionPenPoint_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    selectionPenPoint_->setFixedSize(10, 10);
+    selectionPenPoint_->setStyleSheet(QStringLiteral("background: #192f48; border: 2px solid white; border-radius: 5px;"));
+    selectionPenPoint_->hide();
 }
 
 BoardCanvas::~BoardCanvas()
@@ -231,8 +314,8 @@ qreal BoardCanvas::zoomPercent() const { return zoom_ * 100; }
 QString BoardCanvas::pressureStatus() const
 {
     if (!pressureEffective_)
-        return QStringLiteral("笔尖待测");
-    return *pressureEffective_ ? QStringLiteral("压感有效") : QStringLiteral("固定线宽");
+        return uiText("笔尖待测");
+    return *pressureEffective_ ? uiText("压感有效") : uiText("固定线宽");
 }
 
 Tool BoardCanvas::visibleTool() const
@@ -244,6 +327,7 @@ void BoardCanvas::setDocument(BoardDocument document)
 {
     if (document.pages.isEmpty())
         return;
+    finishTextEdit(false);
     cancel();
     clearLaserStrokes();
     clearSelection();
@@ -263,6 +347,7 @@ void BoardCanvas::setMode(InputMode mode)
 {
     if (mode_ == mode)
         return;
+    finishTextEdit();
     resetPenState();
     mode_ = mode;
     announce();
@@ -270,12 +355,14 @@ void BoardCanvas::setMode(InputMode mode)
 
 void BoardCanvas::setTool(Tool tool)
 {
+    finishTextEdit();
     cancel();
     if (isEraser(tool))
         clearLaserStrokes();
-    if (tool_ != tool)
+    if (std::exchange(tool_, tool) != tool)
         clearPenCursor();
-    tool_ = tool;
+    if (tool == Tool::Text)
+        clearSelection();
     if (tool == Tool::RectangleSelection || tool == Tool::Lasso)
         sideSelectionShape_ = tool;
     announce();
@@ -315,6 +402,7 @@ void BoardCanvas::setBackground(const QColor &color)
 {
     if (desktop_ || page().background == color)
         return;
+    finishTextEdit();
     cancel();
     auto document = history_.document();
     document.pages[pageIndex_].background = color;
@@ -325,6 +413,7 @@ void BoardCanvas::setPageIndex(int index)
 {
     if (index < 0 || index >= document().pages.size() || index == pageIndex_)
         return;
+    finishTextEdit();
     cancel();
     clearLaserStrokes();
     clearSelection();
@@ -336,6 +425,7 @@ void BoardCanvas::appendPage()
 {
     if (desktop_)
         return;
+    finishTextEdit();
     cancel();
     clearLaserStrokes();
     clearSelection();
@@ -351,6 +441,7 @@ void BoardCanvas::deletePage()
 {
     if (desktop_ || document().pages.size() <= 1)
         return;
+    finishTextEdit();
     cancel();
     clearLaserStrokes();
     clearSelection();
@@ -363,6 +454,7 @@ void BoardCanvas::deletePage()
 
 void BoardCanvas::clearPage()
 {
+    finishTextEdit();
     clearLaserStrokes();
     if (page().objects.isEmpty())
         return;
@@ -375,6 +467,7 @@ void BoardCanvas::clearPage()
 
 void BoardCanvas::undo()
 {
+    finishTextEdit();
     const auto visible = page().id;
     cancel();
     if (history_.undo())
@@ -383,6 +476,7 @@ void BoardCanvas::undo()
 
 void BoardCanvas::redo()
 {
+    finishTextEdit();
     const auto visible = page().id;
     cancel();
     if (history_.redo())
@@ -499,10 +593,11 @@ void BoardCanvas::clearPenCursor(bool keepSystemHidden)
         penCursor_.reset();
         update(dirty);
     }
-    if (keepSystemHidden && cursor().shape() != Qt::BlankCursor)
-        setCursor(Qt::BlankCursor);
-    else if (!keepSystemHidden && cursor().shape() == Qt::BlankCursor)
-        unsetCursor();
+    updateSelectionPenFeedback();
+    const auto shape = keepSystemHidden ? Qt::BlankCursor : mousePan_ ? Qt::ClosedHandCursor
+        : tool_ == Tool::Text ? Qt::IBeamCursor : Qt::ArrowCursor;
+    if (cursor().shape() != shape)
+        setCursor(shape);
 }
 
 QRect BoardCanvas::penCursorBounds() const
@@ -522,7 +617,36 @@ void BoardCanvas::setPenCursor(QPointF position, Tool tool)
         setCursor(Qt::BlankCursor);
     penCursor_ = position;
     penCursorTool_ = tool;
+    updateSelectionPenFeedback();
     update(QRegion(previous).united(penCursorBounds()));
+}
+
+void BoardCanvas::updateSelectionPenFeedback()
+{
+    const bool onBar = penCursor_ && selectionBar_->isVisible()
+        && QRectF(selectionBar_->geometry()).contains(*penCursor_);
+    auto *hovered = onBar ? selectionButtonAt(*penCursor_) : nullptr;
+    if (hoveredSelectionButton_ != hovered) {
+        const auto restyle = [](QPushButton *button, bool active) {
+            if (!button)
+                return;
+            button->setProperty("penHover", active);
+            button->style()->unpolish(button);
+            button->style()->polish(button);
+            button->update();
+        };
+        restyle(hoveredSelectionButton_, false);
+        hoveredSelectionButton_ = hovered;
+        restyle(hovered, true);
+    }
+    if (onBar) {
+        selectionPenPoint_->move(penCursor_->toPoint() - QPoint(5, 5));
+        selectionPenPoint_->raise();
+    }
+    if (selectionPenPoint_->isHidden() == onBar) {
+        selectionPenPoint_->setVisible(onBar);
+        update(penCursorBounds());
+    }
 }
 
 void BoardCanvas::previewPopupPen(QPointF local)
@@ -553,8 +677,10 @@ void BoardCanvas::setDesktopCapture(bool enabled)
 {
     if (!desktop_ || desktopCapture_ == enabled)
         return;
-    if (!enabled)
+    if (!enabled) {
+        finishTextEdit();
         connectNativeInput(false);
+    }
     resetPenState();
     desktopCapture_ = enabled;
     if (enabled)
@@ -570,7 +696,8 @@ void BoardCanvas::updateDesktopInputStyle()
         return;
     // Keep the displayed layered window and its pixels in place while changing input ownership.
     const auto style = GetWindowLongPtrW(window, GWL_EXSTYLE);
-    const auto target = desktopCapture_ ? style & ~WS_EX_TRANSPARENT : style | WS_EX_TRANSPARENT;
+    auto target = desktopCapture_ ? style & ~WS_EX_TRANSPARENT : style | WS_EX_TRANSPARENT;
+    target = textEdit_ ? target & ~WS_EX_NOACTIVATE : target | WS_EX_NOACTIVATE;
     if (style != target)
         SetWindowLongPtrW(window, GWL_EXSTYLE, target);
 }
@@ -598,16 +725,54 @@ bool BoardCanvas::event(QEvent *event)
         break;
     }
     case QEvent::WindowDeactivate:
+        finishTextEdit();
         resetPenState();
         break;
+    case QEvent::Hide:
+        finishTextEdit();
+        break;
     case QEvent::UngrabMouse:
-        if (gesture_.source == Source::Mouse)
+        if (gesture_.source == Source::Mouse || mousePan_)
             cancel();
         break;
     default:
         break;
     }
     return QWidget::event(event);
+}
+
+bool BoardCanvas::nativeEvent(const QByteArray &type, void *message, qintptr *result)
+{
+    if (desktop_ && !textEdit_ && type == "windows_generic_MSG"
+        && static_cast<const MSG *>(message)->message == WM_MOUSEACTIVATE) {
+        if (result)
+            *result = MA_NOACTIVATE;
+        return true;
+    }
+    return QWidget::nativeEvent(type, message, result);
+}
+
+bool BoardCanvas::eventFilter(QObject *watched, QEvent *event)
+{
+    if (textEdit_ && watched == textEdit_->editor->viewport() && event->type() == QEvent::MouseButtonPress)
+        textEdit_->sizeToggle->setChecked(false);
+    if (textEdit_ && (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride)) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        const bool cancelEdit = key->key() == Qt::Key_Escape;
+        const bool applyEdit = key->modifiers().testFlag(Qt::ControlModifier)
+            && (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter);
+        if (cancelEdit || applyEdit) {
+            if (event->type() == QEvent::KeyPress) {
+                if (cancelEdit && textEdit_->sizeToggle->isChecked())
+                    textEdit_->sizeToggle->setChecked(false);
+                else
+                    finishTextEdit(!cancelEdit);
+            }
+            event->accept();
+            return true;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 bool BoardCanvas::inkLayerMatches() const
@@ -625,7 +790,7 @@ bool BoardCanvas::eraseLayerMatches(const Gesture &gesture) const
 }
 
 static void paintInkLayer(QImage &layer, const QTransform &view, const QList<BoardObject> &objects,
-                          const QRegion &dirty, QHash<QUuid, QPainterPath> *outlines = nullptr)
+                          const QRegion &dirty, QHash<QUuid, QPainterPath> *outlines = nullptr, QUuid hidden = {})
 {
     if (layer.isNull() || dirty.isEmpty())
         return;
@@ -637,6 +802,8 @@ static void paintInkLayer(QImage &layer, const QTransform &view, const QList<Boa
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setTransform(view);
     for (const auto &object : objects) {
+        if (object.id == hidden)
+            continue;
         const auto bounds = view.mapRect(object.approximateBounds()).adjusted(-2, -2, 2, 2).toAlignedRect();
         if (!dirty.intersects(bounds))
             continue;
@@ -661,7 +828,8 @@ void BoardCanvas::rebuildInkLayer()
     inkLayer_.fill(Qt::transparent);
     inkLayerView_ = transform();
     inkLayerPage_ = page().id;
-    paintInkLayer(inkLayer_, inkLayerView_, page().objects, QRegion(rect()));
+    paintInkLayer(inkLayer_, inkLayerView_, page().objects, QRegion(rect()), nullptr,
+                  textEdit_ ? textEdit_->object.id : QUuid{});
 }
 
 void BoardCanvas::updateStrokeLayer()
@@ -767,6 +935,8 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
         const auto dirty = view.inverted().mapRect(QRectF(event->rect()).adjusted(-2, -2, 2, 2));
         const auto &objects = erasing ? gesture_.erased->pages.at(pageIndex_).objects : page().objects;
         for (const auto &object : objects) {
+            if (textEdit_ && object.id == textEdit_->object.id)
+                continue;
             if (transforming && selection_.contains(object.id)) {
                 auto adjusted = object;
                 adjusted.transform(gesture_.scale, gesture_.anchor, gesture_.move);
@@ -801,6 +971,15 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
         const auto path = view.map(marquee(gesture_));
         painter.fillPath(path, QColor(29, 137, 172, 32));
         selectionOutline(path);
+    } else if (gesture_.action == Action::Text && gesture_.textDragging) {
+        painter.resetTransform();
+        const auto bounds = textDragRect(gesture_);
+        painter.setBrush(QColor(164, 201, 244, 54));
+        painter.setPen(QPen(QColor(248, 252, 255, 220), 3));
+        painter.drawRoundedRect(bounds, 5, 5);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor(54, 105, 163), 1.25, Qt::DashLine));
+        painter.drawRoundedRect(bounds, 5, 5);
     } else if (hasSelection() && (!desktop_ || desktopCapture_)) {
         painter.resetTransform();
         const auto bounds = visibleSelection();
@@ -842,7 +1021,7 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
         }
         painter.restore();
     }
-    if (penCursor_) {
+    if (penCursor_ && selectionPenPoint_->isHidden()) {
         painter.resetTransform();
         if (penCursorTool_ == Tool::PointEraser || penCursorTool_ == Tool::WholeEraser) {
             const qreal radius = penCursorTool_ == Tool::PointEraser ? eraserRadius_ : 6;
@@ -864,13 +1043,36 @@ void BoardCanvas::resizeEvent(QResizeEvent *event)
     QWidget::resizeEvent(event);
     if (fitted_ && !desktop_)
         resetView();
-    else
+    else {
         placeSelectionBar();
+        positionTextEditor();
+    }
 }
 
 void BoardCanvas::mousePressEvent(QMouseEvent *event)
 {
-    if (event->button() == Qt::LeftButton && mode_ == InputMode::Hand && tool_ != Tool::Cursor) {
+    if (textEditorPanelAt(event->position())) {
+        event->accept();
+        return;
+    }
+    if (textEdit_ && event->button() == Qt::LeftButton) {
+        if (textEdit_->sizeToggle->isChecked()) {
+            textEdit_->sizeToggle->setChecked(false);
+            event->accept();
+            return;
+        }
+        start(Source::Mouse, event->position(), {}, Tool::Text);
+        gesture_.textDragOnly = true;
+        event->accept();
+        return;
+    }
+    if (!desktop_ && event->button() == Qt::MiddleButton && gesture_.source == Source::None) {
+        mousePan_ = event->position();
+        setFocus(Qt::MouseFocusReason);
+        clearPenCursor();
+        event->accept();
+    } else if (!mousePan_ && event->button() == Qt::LeftButton && tool_ != Tool::Cursor
+               && (mode_ == InputMode::Hand || tool_ == Tool::Text)) {
         if (!desktop_)
             setFocus(Qt::MouseFocusReason);
         start(Source::Mouse, event->position(), {}, tool_);
@@ -882,6 +1084,15 @@ void BoardCanvas::mousePressEvent(QMouseEvent *event)
 
 void BoardCanvas::mouseMoveEvent(QMouseEvent *event)
 {
+    if (mousePan_) {
+        if (event->buttons().testFlag(Qt::MiddleButton)) {
+            panWithMouse(event->position());
+            event->accept();
+            return;
+        }
+        mousePan_.reset();
+        clearPenCursor();
+    }
     if (gesture_.source == Source::Mouse) {
         move(event->position(), {});
         event->accept();
@@ -892,7 +1103,12 @@ void BoardCanvas::mouseMoveEvent(QMouseEvent *event)
 
 void BoardCanvas::mouseReleaseEvent(QMouseEvent *event)
 {
-    if (event->button() == Qt::LeftButton && gesture_.source == Source::Mouse) {
+    if (mousePan_ && event->button() == Qt::MiddleButton) {
+        panWithMouse(event->position());
+        mousePan_.reset();
+        clearPenCursor();
+        event->accept();
+    } else if (event->button() == Qt::LeftButton && gesture_.source == Source::Mouse) {
         finish(event->position());
         event->accept();
     } else {
@@ -953,7 +1169,7 @@ void BoardCanvas::contextMenuEvent(QContextMenuEvent *event)
         return;
     }
     QMenu menu;
-    auto *paste = menu.addAction(QStringLiteral("粘贴"));
+    auto *paste = menu.addAction(uiText("粘贴"));
     const auto *mime = QApplication::clipboard()->mimeData();
     paste->setEnabled(mime && mime->hasFormat(ClipboardFormat));
     if (menu.exec(event->globalPos()) == paste)
@@ -1010,12 +1226,12 @@ void BoardCanvas::tracePenRoute(const PenSample &sample, PenPhase phase, QPointF
         return;
     lastPenTrace_ = PenTraceFrame{sample.pointer, sample.timeMs, sample.signalsHeld, phase, tool};
     const auto pressure = [](std::optional<qreal> value) {
-        return value ? QString::number(*value, 'f', 5) : QStringLiteral("无");
+        return value ? QString::number(*value, 'f', 5) : uiText("无");
     };
     input_.recordCanvasDiagnostic(QStringLiteral("%1 · %2 · 笔#%3 · %4→%5 · %6 · 侧键 %7"
         " · 压力 %8／原始归一化 %9 · 输入屏幕像素 (%10, %11) · 映射画布坐标 (%12, %13)"
         " · 笔尖标记 %14 · 画布隐藏系统光标 %15 · 擦除手势 %16 · 框选手势 %17 · 选中 %18")
-        .arg(desktop_ ? QStringLiteral("屏幕批注") : QStringLiteral("独立白板"), route)
+        .arg(desktop_ ? uiText("屏幕批注") : uiText("独立白板"), route)
         .arg(sample.pointer).arg(penPhaseText(sample.phase), penPhaseText(phase)).arg(toolName(tool))
         .arg(penSignalList(sample.signalsHeld)).arg(pressure(sample.pressure), pressure(sample.rawPressure))
         .arg(sample.screenPixels.x()).arg(sample.screenPixels.y()).arg(position.x()).arg(position.y())
@@ -1086,6 +1302,8 @@ void BoardCanvas::onPen(const PenSample &sample, bool fromToolbar)
 void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
 {
     if (sample.phase == PenPhase::Cancel) {
+        if (textEdit_ && textEdit_->penPointer == sample.pointer)
+            handleTextEditorPen(sample);
         if (trackPenPosition && !fromToolbar)
             trackPenPosition(sample);
         if (penToolbar)
@@ -1106,7 +1324,7 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
         }
         if (lightEraseAwaitingRelease_ == sample.pointer)
             lightEraseAwaitingRelease_.reset();
-        tracePenRoute(sample, PenPhase::Cancel, sample.local, visibleTool(), u"画布");
+        tracePenRoute(sample, PenPhase::Cancel, sample.local, visibleTool(), uiText("画布"));
         announce();
         return;
     }
@@ -1149,9 +1367,11 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
     }
     if (penPointer_ == 0 && penButtonPointer_ == 0 && penToolbar && penToolbar(sample)) {
         clearPenCursor(true);
-        tracePenRoute(sample, phase, position, currentTool, fromToolbar ? u"原生浮条→工具栏" : u"底部工具栏");
+        tracePenRoute(sample, phase, position, currentTool, fromToolbar ? uiText("原生浮条→工具栏") : uiText("底部工具栏"));
         return;
     }
+    if (handleTextEditorPen(sample))
+        return;
     if (eraserPressed)
         clearLaserStrokes();
     auto *button = newSideSelection ? nullptr : selectionButtonAt(position);
@@ -1178,14 +1398,14 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
                 });
             }
         }
-        tracePenRoute(sample, phase, position, currentTool, u"选区菜单");
+        tracePenRoute(sample, phase, position, currentTool, uiText("选区菜单"));
         return;
     }
     if (sample.phase == PenPhase::Down && penPointer_ == 0 && button) {
         penButton_ = button;
         penButtonPointer_ = sample.pointer;
         button->setDown(true);
-        tracePenRoute(sample, phase, position, currentTool, u"选区菜单");
+        tracePenRoute(sample, phase, position, currentTool, uiText("选区菜单"));
         return;
     }
     if (phase == PenPhase::Down && sample.phase == PenPhase::Hover && button)
@@ -1225,7 +1445,7 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
     }
     if ((priorTool != visibleTool() || pressureChanged) && changed)
         changed();
-    tracePenRoute(sample, phase, position, currentTool, fromToolbar ? u"原生浮条→画布" : u"画布");
+    tracePenRoute(sample, phase, position, currentTool, fromToolbar ? uiText("原生浮条→画布") : uiText("画布"));
 }
 
 QPushButton *BoardCanvas::selectionButtonAt(QPointF local) const
@@ -1239,6 +1459,11 @@ QPushButton *BoardCanvas::selectionButtonAt(QPointF local) const
 void BoardCanvas::touch(QTouchEvent &event)
 {
     event.accept();
+    if (textEdit_ && event.type() == QEvent::TouchBegin && !event.points().isEmpty()) {
+        if (!textEditorPanelAt(event.points().first().position()))
+            finishTextEdit();
+        return;
+    }
     if (event.type() == QEvent::TouchCancel) {
         if (gesture_.source == Source::Touch)
             cancel();
@@ -1288,7 +1513,8 @@ void BoardCanvas::touch(QTouchEvent &event)
 
 void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> pressure, Tool tool, bool startNewSelection)
 {
-    if (gesture_.source != Source::None || tool == Tool::Cursor)
+    if (gesture_.source != Source::None || tool == Tool::Cursor || mousePan_
+        || (textEdit_ && (source != Source::Mouse || tool != Tool::Text)))
         return;
     const auto point = modelPosition(local);
     const bool hadSelection = hasSelection();
@@ -1299,6 +1525,10 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
     if (tool == Tool::Laser) {
         gesture_.action = Action::Laser;
         addLaserPoint(point, true);
+        return;
+    }
+    if (tool == Tool::Text) {
+        gesture_.action = Action::Text;
         return;
     }
     const bool eraser = isEraser(tool);
@@ -1326,7 +1556,7 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
         gesture_.action = Action::Draw;
         auto &object = gesture_.drawing;
         object.kind = drawingKind(tool);
-        object.color = !desktop_ && color_ == DefaultInk && page().background.lightness() < 100 ? LightInk : color_;
+        object.color = inkColor();
         object.brush = brush_;
         object.points.append({point, pressure});
         if (object.kind == ObjectKind::Stroke) {
@@ -1402,6 +1632,10 @@ void BoardCanvas::move(QPointF local, std::optional<qreal> pressure)
         redrawAll = true;
         break;
     }
+    case Action::Text:
+        gesture_.textDragging |= ((position - gesture_.start) * zoom_).manhattanLength() >= QApplication::startDragDistance();
+        redrawAll = gesture_.textDragging;
+        break;
     case Action::None:
         break;
     }
@@ -1432,6 +1666,20 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
     auto gesture = std::exchange(gesture_, Gesture{});
     if (gesture.action == Action::Laser)
         return;
+    if (gesture.action == Action::Text) {
+        const auto region = gesture.textDragging ? transform().inverted().mapRect(textDragRect(gesture)) : QRectF{};
+        if (gesture.textDragOnly)
+            finishTextEdit();
+        if (gesture.textDragging)
+            update();
+        if (gesture.textDragging || !gesture.textDragOnly) {
+            QTimer::singleShot(0, this, [this, id = page().id, point = gesture.start, region] {
+                if (isVisible() && page().id == id && tool_ == Tool::Text && !penPointer_)
+                    openTextEditor(point, region);
+            });
+        }
+        return;
+    }
     if (gesture.action == Action::Draw) {
         if (keepDrawLayer && !gesture.strokeLayer.isNull()) {
             inkLayer_ = std::move(gesture.strokeLayer);
@@ -1500,6 +1748,10 @@ void BoardCanvas::cancel()
     sideReleaseTimer_.stop();
     pendingSideSamples_.clear();
     pendingSideMask_ = 0;
+    if (mousePan_) {
+        mousePan_.reset();
+        clearPenCursor();
+    }
     if (gesture_.source == Source::None)
         return;
     if (gesture_.action == Action::Laser && !laserStrokes_.isEmpty()) {
@@ -1516,6 +1768,404 @@ void BoardCanvas::clearSelection()
 {
     selection_.clear();
     selectionPath_ = {};
+}
+
+QColor BoardCanvas::inkColor() const
+{
+    return !desktop_ && color_ == DefaultInk && page().background.lightness() < 100 ? LightInk : color_;
+}
+
+QRectF BoardCanvas::textDragRect(const Gesture &gesture) const
+{
+    const auto view = transform();
+    const auto gestureBounds = QRectF(view.map(gesture.start), view.map(gesture.last)).normalized();
+    const qreal padding = 2 * BoardTextBoxPadding * zoom_;
+    const auto boxWidth = std::clamp(gestureBounds.width(), std::min<qreal>(width(), padding + 40), qreal(width()));
+    const auto boxHeight = std::clamp(gestureBounds.height(), std::min<qreal>(height(), padding + 26), qreal(height()));
+    const QPointF topLeft(std::clamp(gestureBounds.left(), 0.0, width() - boxWidth),
+                          std::clamp(gestureBounds.top(), 0.0, height() - boxHeight));
+    return QRectF(topLeft, QSizeF(boxWidth, boxHeight));
+}
+
+void BoardCanvas::openTextEditor(QPointF position, QRectF region)
+{
+    if (textEdit_)
+        return;
+    const QPointF padding(BoardTextBoxPadding, BoardTextBoxPadding);
+    const auto &objects = page().objects;
+    const auto existing = std::find_if(objects.crbegin(), objects.crend(), [position, region, padding](const BoardObject &object) {
+        if (!region.isEmpty() || object.kind != ObjectKind::Text)
+            return false;
+        const auto box = QRectF(object.points.constFirst().position - padding, object.textBox + QSizeF(padding.x() * 2, padding.y() * 2));
+        return object.approximateBounds().adjusted(-4, -4, 4, 4).contains(position)
+            || (!object.textBox.isEmpty() && box.contains(position));
+    });
+    const bool editing = existing != objects.crend();
+    BoardObject object;
+    if (editing) {
+        object = *existing;
+        inkLayer_ = {};
+        update();
+    } else {
+        object.kind = ObjectKind::Text;
+        object.color = inkColor();
+        if (!region.isEmpty())
+            position = region.topLeft() + padding;
+        const auto outer = region.isEmpty() ? QSizeF(240, 88) / zoom_ : region.size();
+        object.textBox = QSizeF(qMax(1.0, outer.width() - 2 * padding.x()), qMax(1.0, outer.height() - 2 * padding.y()));
+        object.points.append({position, {}});
+    }
+
+    auto *frame = new QFrame(this);
+    frame->setObjectName(QStringLiteral("canvasTextBox"));
+    const auto background = desktop_ ? (object.color.lightness() > 178 ? QColor(33, 43, 58) : QColor(250, 253, 255))
+                                     : page().background.lighter(105);
+    const bool dark = background.lightness() < 128;
+    const auto border = dark ? QStringLiteral("#79a2d3") : QStringLiteral("#8badcf");
+    frame->setStyleSheet(QStringLiteral(
+        "QFrame#canvasTextBox { background: %1; border: 1px solid %3; border-radius: 12px; }"
+        "QPlainTextEdit { background: transparent; color: %2; border: none; "
+        "selection-color: #173b5d; selection-background-color: #c5dfff; }")
+        .arg(background.name(), object.color.name(), border));
+    auto *editor = new QPlainTextEdit(object.text, frame);
+    editor->setObjectName(QStringLiteral("canvasTextInput"));
+    editor->setAccessibleName(uiText("画布文本"));
+    editor->setLineWrapMode(object.textBox.isEmpty() ? QPlainTextEdit::NoWrap : QPlainTextEdit::WidgetWidth);
+    editor->setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    editor->setTabChangesFocus(true);
+    editor->document()->setDocumentMargin(0);
+    auto editorPalette = editor->palette();
+    editorPalette.setColor(QPalette::PlaceholderText, dark ? QColor(172, 193, 218) : QColor(98, 119, 145));
+    editor->setPalette(editorPalette);
+
+    auto *format = new QFrame(this);
+    format->setObjectName(QStringLiteral("canvasTextFormat"));
+    format->setStyleSheet(QStringLiteral(
+        "QFrame#canvasTextFormat { background: rgba(250,253,255,246); border: 1px solid #c4d6e8; border-radius: 13px; }"
+        "QLabel { color: #506987; padding-left: 3px; }"
+        "QFrame#textFormatDivider { background: #d4e0ec; border: 0; }"
+        "QFrame#textSizePicker { background: #ecf3fa; border: 1px solid #d6e4f0; border-radius: 8px; }"
+        "QFrame#textSizePicker:hover { border-color: #9bbce0; }"
+        "QLineEdit { color: #264464; background: transparent; border: none; padding: 1px 4px; }"
+        "QToolButton { color: #264464; min-height: 24px; padding: 2px 7px; border-radius: 8px; }"
+        "QToolButton#textSizeToggle { border-radius: 6px; min-height: 21px; padding: 0 3px; font-size: 17px; }"
+        "QToolButton { background: transparent; border: 1px solid transparent; }"
+        "QToolButton:hover { background: #e8f2fc; border-color: #d1e4f7; }"
+        "QToolButton:checked { background: #d8eaff; color: #154c87; border-color: #9dbfe8; }"
+        "QToolButton:pressed { background: #c7e0fb; }"));
+    auto *controls = new QHBoxLayout(format);
+    controls->setContentsMargins(7, 5, 7, 5);
+    controls->setSpacing(3);
+    auto *sizeLabel = new QLabel(uiText("字号"), format);
+    controls->addWidget(sizeLabel);
+    auto *picker = new QFrame(format);
+    picker->setObjectName(QStringLiteral("textSizePicker"));
+    auto *pickerLayout = new QHBoxLayout(picker);
+    pickerLayout->setContentsMargins(3, 2, 3, 2);
+    pickerLayout->setSpacing(1);
+    auto *size = new QLineEdit(picker);
+    size->setObjectName(QStringLiteral("canvasTextSize"));
+    size->setAccessibleName(uiText("字号"));
+    size->setToolTip(uiText("字号（像素）"));
+    size->setFixedWidth(44);
+    size->setValidator(new QIntValidator(1, 9999, size));
+    const int initialSize = qRound(std::clamp(object.textSize, 1.0, 9999.0));
+    size->setText(QString::number(initialSize));
+    sizeLabel->setBuddy(size);
+    pickerLayout->addWidget(size);
+    auto *sizeToggle = new QToolButton(picker);
+    sizeToggle->setObjectName(QStringLiteral("textSizeToggle"));
+    sizeToggle->setAccessibleName(uiText("选择字号"));
+    sizeToggle->setToolTip(uiText("选择字号"));
+    sizeToggle->setText(QStringLiteral("▾"));
+    sizeToggle->setCheckable(true);
+    sizeToggle->setFocusPolicy(Qt::TabFocus);
+    pickerLayout->addWidget(sizeToggle);
+    controls->addWidget(picker);
+
+    auto *sizeMenu = new QFrame(this);
+    sizeMenu->setObjectName(QStringLiteral("canvasTextSizeMenu"));
+    sizeMenu->setStyleSheet(QStringLiteral(
+        "QFrame#canvasTextSizeMenu { background: rgba(250,253,255,249); border: 1px solid #bfd4eb; border-radius: 12px; }"
+        "QToolButton { min-height: 26px; min-width: 32px; border: 1px solid transparent; border-radius: 7px; color: #264464; }"
+        "QToolButton:hover, QToolButton:focus { background: #e5f1fc; border-color: #c2dcf5; }"
+        "QToolButton:checked { background: #d8eaff; border-color: #9dbfe8; color: #154c87; }"));
+    auto *sizes = new QGridLayout(sizeMenu);
+    sizes->setContentsMargins(5, 5, 5, 5);
+    sizes->setSpacing(2);
+    int number = 0;
+    for (const int value : {16, 20, 24, 28, 32, 40, 48, 64}) {
+        auto *preset = new QToolButton(sizeMenu);
+        preset->setText(QString::number(value));
+        preset->setCheckable(true);
+        preset->installEventFilter(this);
+        sizes->addWidget(preset, number / 2, number % 2);
+        ++number;
+        connect(preset, &QToolButton::clicked, sizeMenu, [size, sizeToggle, editor, value] {
+            size->setText(QString::number(value));
+            sizeToggle->setChecked(false);
+            editor->setFocus(Qt::OtherFocusReason);
+        });
+    }
+    sizeMenu->hide();
+    connect(sizeToggle, &QToolButton::toggled, sizeMenu, [this, sizeMenu, size](bool checked) {
+        sizeMenu->setVisible(checked);
+        if (checked) {
+            for (auto *preset : sizeMenu->findChildren<QToolButton *>())
+                preset->setChecked(preset->text() == size->text());
+            positionTextEditor();
+            sizeMenu->raise();
+        }
+    });
+    auto *divider = new QFrame(format);
+    divider->setObjectName(QStringLiteral("textFormatDivider"));
+    divider->setFixedSize(1, 18);
+    controls->addWidget(divider);
+    const auto toggle = [this, format, controls](const QString &id, const QString &glyph, const QString &name, bool checked) {
+        auto *button = new QToolButton(format);
+        button->setText(glyph);
+        button->setAccessibleName(name);
+        button->setToolTip(name);
+        button->setMinimumWidth(30);
+        button->setObjectName(id);
+        button->setCheckable(true);
+        button->setChecked(checked);
+        button->setFocusPolicy(Qt::NoFocus);
+        auto font = button->font();
+        font.setBold(id == QStringLiteral("textBold"));
+        font.setItalic(id == QStringLiteral("textItalic"));
+        font.setUnderline(id == QStringLiteral("textUnderline"));
+        button->setFont(font);
+        controls->addWidget(button);
+        connect(button, &QToolButton::toggled, format, [this] { positionTextEditor(); });
+        return button;
+    };
+    auto *bold = toggle(QStringLiteral("textBold"), QStringLiteral("B"), uiText("加粗"), object.textBold);
+    auto *italic = toggle(QStringLiteral("textItalic"), QStringLiteral("I"), uiText("斜体"), object.textItalic);
+    auto *underline = toggle(QStringLiteral("textUnderline"), QStringLiteral("U"), uiText("下划线"), object.textUnderline);
+    textEdit_ = TextEdit{std::move(object), page().id, frame, format, sizeMenu, editor, size, sizeToggle,
+                         bold, italic, underline, initialSize,
+                         desktop_ ? reinterpret_cast<quintptr>(GetForegroundWindow()) : 0, 0, {}};
+
+    editor->installEventFilter(this);
+    editor->viewport()->installEventFilter(this);
+    size->installEventFilter(this);
+    sizeToggle->installEventFilter(this);
+    connect(editor, &QPlainTextEdit::textChanged, frame, [this, editor] {
+        if (editor->document()->characterCount() - 1 > MaximumBoardTextLength) {
+            editor->undo();
+            QToolTip::showText(editor->mapToGlobal(QPoint(0, editor->height())),
+                               uiText("文本最多支持 %1 个字符。").arg(MaximumBoardTextLength), editor);
+        }
+        positionTextEditor();
+    });
+    connect(size, &QLineEdit::textChanged, frame, [this] { positionTextEditor(); });
+    connect(size, &QLineEdit::returnPressed, editor, [sizeToggle, editor] {
+        sizeToggle->setChecked(false);
+        editor->setFocus(Qt::OtherFocusReason);
+    });
+    positionTextEditor();
+    const auto editorOrigin = frame->pos() + editor->pos();
+    if (!editing && editorOrigin != transform().map(position).toPoint())
+        textEdit_->object.points.first().position = modelPosition(editorOrigin);
+    frame->show();
+    frame->raise();
+    format->show();
+    format->raise();
+    if (desktop_) {
+        updateDesktopInputStyle();
+        activateWindow();
+    }
+    if (editing) {
+        const auto at = editor->viewport()->mapFrom(this, transform().map(position).toPoint());
+        editor->setTextCursor(editor->cursorForPosition(at));
+    }
+    editor->setFocus(Qt::MouseFocusReason);
+}
+
+void BoardCanvas::positionTextEditor()
+{
+    if (!textEdit_)
+        return;
+    auto &edit = *textEdit_;
+    const int pixels = edit.pixelSize();
+    const auto size = pixels == edit.initialSize ? edit.object.textSize : pixels;
+    auto font = edit.object.textFont(qRound(std::clamp(size * zoom_, 8.0, 240.0)));
+    font.setBold(edit.bold->isChecked());
+    font.setItalic(edit.italic->isChecked());
+    font.setUnderline(edit.underline->isChecked());
+    if (edit.editor->font() != font)
+        edit.editor->setFont(font);
+    const QFontMetricsF metrics(font);
+    edit.editor->setTabStopDistance(4 * metrics.horizontalAdvance(u' '));
+    const int padding = qBound(1, qRound(BoardTextBoxPadding * zoom_), qMax(1, qMin(width(), height()) / 4));
+    const int boxWidth = edit.object.textBox.isEmpty() ? 0 : qCeil(edit.object.textBox.width() * zoom_);
+    const auto lines = boardTextLines(edit.editor->toPlainText(), font, boxWidth);
+    qreal longest = 0;
+    if (!boxWidth) {
+        for (const auto &line : lines)
+            longest = std::max(longest, metrics.horizontalAdvance(line));
+    }
+    const int wantedWidth = qMin(width(), boxWidth ? boxWidth + 2 * padding : qMax(210, qCeil(longest) + 2 * padding + 8));
+    const int baselineHeight = qMax(qCeil(metrics.lineSpacing()), qCeil(edit.object.textBox.height() * zoom_)) + 2 * padding;
+    const auto anchor = transform().map(edit.object.points.constFirst().position).toPoint() - QPoint(padding, padding);
+    const QPoint topLeft(qBound(0, anchor.x(), qMax(0, width() - wantedWidth)),
+                         qBound(0, anchor.y(), qMax(0, height() - baselineHeight)));
+    const int wantedHeight = qMin(height() - topLeft.y(), qMax(baselineHeight, qCeil(metrics.lineSpacing() * lines.size()) + 2 * padding));
+    edit.frame->setGeometry(QRect(topLeft, QSize(wantedWidth, wantedHeight)));
+    edit.editor->setPlaceholderText(wantedWidth >= 145 ? uiText("在此输入文字") : QString{});
+    edit.format->adjustSize();
+    constexpr int gap = 7;
+    const int above = topLeft.y() - edit.format->height() - gap;
+    const int below = topLeft.y() + wantedHeight + gap;
+    const int left = topLeft.x() - edit.format->width() - gap;
+    const int right = topLeft.x() + wantedWidth + gap;
+    const int barX = qBound(0, topLeft.x(), qMax(0, width() - edit.format->width()));
+    const int sideY = qBound(0, topLeft.y(), qMax(0, height() - edit.format->height()));
+    int inset = 0;
+    if (above >= 0) {
+        edit.format->move(barX, above);
+    } else if (below + edit.format->height() <= height()) {
+        edit.format->move(barX, below);
+    } else if (right + edit.format->width() <= width()) {
+        edit.format->move(right, sideY);
+    } else if (left >= 0) {
+        edit.format->move(left, sideY);
+    } else {
+        inset = edit.format->height() + gap;
+        edit.format->move(qBound(0, right - edit.format->width() - 2 * gap,
+                                qMax(0, width() - edit.format->width())),
+                          qMax(0, topLeft.y() + wantedHeight - inset));
+    }
+    auto editorRect = edit.frame->rect().adjusted(padding, padding, -padding, -padding - inset);
+    editorRect.setHeight(qMax(1, editorRect.height()));
+    edit.editor->setGeometry(editorRect);
+    if (edit.sizeMenu->isVisible()) {
+        edit.sizeMenu->adjustSize();
+        const auto picker = edit.size->parentWidget();
+        const auto at = picker->mapTo(this, QPoint());
+        const int lower = at.y() + picker->height() + gap;
+        const int upper = at.y() - edit.sizeMenu->height() - gap;
+        edit.sizeMenu->move(qBound(0, at.x(), qMax(0, width() - edit.sizeMenu->width())),
+                            lower + edit.sizeMenu->height() <= height() ? lower : qMax(0, upper));
+    }
+}
+
+void BoardCanvas::finishTextEdit(bool apply)
+{
+    if (!textEdit_)
+        return;
+    if (apply && textEdit_->editor->hasFocus())
+        QGuiApplication::inputMethod()->commit();
+    auto edit = std::exchange(textEdit_, std::nullopt);
+    const auto value = edit->editor->toPlainText();
+    const int size = edit->pixelSize();
+    edit->frame->hide();
+    edit->frame->deleteLater();
+    edit->format->hide();
+    edit->format->deleteLater();
+    edit->sizeMenu->hide();
+    edit->sizeMenu->deleteLater();
+    if (desktop_) {
+        updateDesktopInputStyle();
+        const auto previous = reinterpret_cast<HWND>(edit->previousWindow);
+        if (previous && GetForegroundWindow() == reinterpret_cast<HWND>(internalWinId()) && IsWindow(previous))
+            SetForegroundWindow(previous);
+    }
+    inkLayer_ = {};
+    update();
+    if (!apply || page().id != edit->page || value.size() > MaximumBoardTextLength)
+        return;
+
+    const bool empty = value.trimmed().isEmpty();
+    const bool existing = !edit->object.text.isEmpty();
+    const bool styled = edit->bold->isChecked() != edit->object.textBold || edit->italic->isChecked() != edit->object.textItalic
+        || edit->underline->isChecked() != edit->object.textUnderline;
+    if ((!existing && empty) || (existing && value == edit->object.text && size == edit->initialSize && !styled))
+        return;
+    auto document = history_.document();
+    auto &objects = document.pages[pageIndex_].objects;
+    auto &object = edit->object;
+    object.text = value;
+    object.textBold = edit->bold->isChecked();
+    object.textItalic = edit->italic->isChecked();
+    object.textUnderline = edit->underline->isChecked();
+    if (size != edit->initialSize)
+        object.textSize = size;
+    if (existing) {
+        const auto item = std::find_if(objects.begin(), objects.end(), [&](const BoardObject &candidate) {
+            return candidate.id == object.id;
+        });
+        if (item == objects.end())
+            return;
+        if (empty)
+            objects.erase(item);
+        else
+            *item = std::move(object);
+    } else {
+        objects.append(std::move(object));
+    }
+    commit(std::move(document));
+}
+
+int BoardCanvas::TextEdit::pixelSize() const
+{
+    bool valid = false;
+    const int value = size->text().toInt(&valid);
+    return valid && value >= 1 && value <= 9999 ? value : initialSize;
+}
+
+QWidget *BoardCanvas::textEditorPanelAt(QPointF local) const
+{
+    if (textEdit_) {
+        for (auto *panel : {textEdit_->sizeMenu, textEdit_->format, textEdit_->frame}) {
+            if (panel->isVisible() && panel->geometry().contains(local.toPoint()))
+                return panel;
+        }
+    }
+    return nullptr;
+}
+
+bool BoardCanvas::handleTextEditorPen(const PenSample &sample)
+{
+    if (!textEdit_)
+        return false;
+    auto &edit = *textEdit_;
+    clearPenCursor();
+    if (sample.phase == PenPhase::Down) {
+        auto *panel = textEditorPanelAt(sample.local);
+        if (!panel) {
+            if (edit.sizeToggle->isChecked())
+                edit.sizeToggle->setChecked(false);
+            else
+                finishTextEdit();
+            return true;
+        }
+        edit.penTarget = panel->childAt(panel->mapFrom(this, sample.local.toPoint()));
+        edit.penPointer = sample.pointer;
+        if (edit.penTarget && edit.editor->isAncestorOf(edit.penTarget))
+            edit.editor->setFocus(Qt::MouseFocusReason);
+        else if (edit.penTarget && edit.penTarget->focusPolicy() != Qt::NoFocus)
+            edit.penTarget->setFocus(Qt::MouseFocusReason);
+    }
+    if (edit.penPointer != sample.pointer || !edit.penTarget)
+        return true;
+    const auto target = edit.penTarget;
+    const auto phase = sample.phase == PenPhase::Cancel ? PenPhase::Up : sample.phase;
+    if (phase == PenPhase::Down || phase == PenPhase::Move || phase == PenPhase::Up) {
+        const auto type = phase == PenPhase::Down ? QEvent::MouseButtonPress
+            : phase == PenPhase::Up ? QEvent::MouseButtonRelease : QEvent::MouseMove;
+        if (phase == PenPhase::Up) {
+            edit.penTarget.clear();
+            edit.penPointer = 0;
+        }
+        QMouseEvent mouse(type, target->mapFrom(this, sample.local), mapToGlobal(sample.local),
+                          phase == PenPhase::Move ? Qt::NoButton : Qt::LeftButton,
+                          phase == PenPhase::Up ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(target, &mouse);
+    }
+    return true;
 }
 
 void BoardCanvas::addLaserPoint(QPointF point, bool first)
@@ -1638,6 +2288,7 @@ QRectF BoardCanvas::erase(QPointF from, QPointF to)
 void BoardCanvas::announce(const QRegion &dirty)
 {
     placeSelectionBar();
+    positionTextEditor();
     if (dirty.isEmpty())
         update();
     else
@@ -1652,6 +2303,17 @@ void BoardCanvas::zoomAt(QPointF local, qreal factor)
     zoom_ = std::clamp(zoom_ * factor, 0.05, 10.0);
     fitted_ = false;
     pan_ += local - transform().map(point);
+    announce();
+}
+
+void BoardCanvas::panWithMouse(QPointF local)
+{
+    const auto delta = local - *mousePan_;
+    if (delta.isNull())
+        return;
+    mousePan_ = local;
+    fitted_ = false;
+    pan_ += delta;
     announce();
 }
 
@@ -1711,12 +2373,14 @@ void BoardCanvas::placeSelectionBar()
         return;
     if (!hasSelection() || gesture_.source != Source::None || (desktop_ && !desktopCapture_)) {
         selectionBar_->hide();
+        updateSelectionPenFeedback();
         return;
     }
     selectionBar_->adjustSize();
     const auto bounds = visibleSelection();
     if (!bounds.intersects(rect())) {
         selectionBar_->hide();
+        updateSelectionPenFeedback();
         return;
     }
     const auto size = selectionBar_->size();
@@ -1728,6 +2392,7 @@ void BoardCanvas::placeSelectionBar()
                         std::clamp(y, 0, std::max(0, height() - size.height())));
     selectionBar_->show();
     selectionBar_->raise();
+    updateSelectionPenFeedback();
 }
 
 } // namespace canvasfabric

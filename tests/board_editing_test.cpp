@@ -3,6 +3,14 @@
 
 #include <QApplication>
 #include <QDebug>
+#include <QInputMethodEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMouseEvent>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSignalSpy>
+#include <QToolButton>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -13,6 +21,291 @@ namespace canvasfabric {
 
 class BoardEditingTest {
 public:
+    static bool middleMousePansOnlyWhiteboard(PenInput &pen)
+    {
+        for (bool desktop : {false, true}) {
+            for (auto mode : {InputMode::Hand, InputMode::Pen}) {
+                BoardCanvas canvas(pen, nullptr, desktop);
+                canvas.resize(640, 360);
+                canvas.setMode(mode);
+                canvas.setTool(Tool::Pen);
+                canvas.show();
+                QCoreApplication::processEvents();
+                const auto view = canvas.transform();
+                const auto move = [&](QPointF point) {
+                    QMouseEvent event(QEvent::MouseMove, point, canvas.mapToGlobal(point), Qt::NoButton,
+                                      Qt::MiddleButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(&canvas, &event);
+                };
+                QTest::mousePress(&canvas, Qt::MiddleButton, {}, QPoint(130, 90));
+                move({250, 148});
+                QTest::mouseRelease(&canvas, Qt::MiddleButton, {}, QPoint(260, 150));
+                move({280, 190});
+                const QPointF difference = canvas.transform().map(QPointF()) - view.map(QPointF());
+                if (difference != (desktop ? QPointF() : QPointF(130, 60)) || canvas.mousePan_
+                    || canvas.transform().m11() != view.m11() || canvas.canUndo() || canvas.modified())
+                    return false;
+                canvas.resetView();
+                if (canvas.transform() != view)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    static bool textCanBeEnteredEditedAndExported(PenInput &pen)
+    {
+        const auto settle = [] {
+            QCoreApplication::processEvents();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        };
+        for (bool desktop : {false, true}) {
+            BoardCanvas canvas(pen, nullptr, desktop);
+            canvas.resize(640, 360);
+            BoardDocument initial;
+            initial.pages[0].size = canvas.size();
+            canvas.setDocument(initial);
+            canvas.setTool(Tool::Text);
+            canvas.show();
+            settle();
+            const QPoint anchor(75, 55);
+            const auto tap = [&](QPoint point) {
+                if (desktop) {
+                    PenSample event;
+                    event.pointer = 41;
+                    event.local = point;
+                    event.phase = PenPhase::Down;
+                    canvas.onPen(event);
+                    event.phase = PenPhase::Up;
+                    canvas.onPen(event);
+                } else {
+                    QTest::mouseClick(&canvas, Qt::LeftButton, {}, point);
+                }
+                settle();
+            };
+            const auto editor = [&] { return canvas.findChild<QPlainTextEdit *>(QStringLiteral("canvasTextInput")); };
+            tap(anchor);
+            auto *edit = editor();
+            auto *fontSize = canvas.findChild<QLineEdit *>(QStringLiteral("canvasTextSize"));
+            if (!edit || !fontSize || fontSize->text() != QStringLiteral("24")
+                || !edit->isVisible() || edit->window() != canvas.window() || canvas.canUndo()
+                || QApplication::activeModalWidget() || !edit->hasFocus()
+                || !edit->parentWidget()->geometry().contains(anchor))
+                return false;
+            const auto content = QStringLiteral("中文批注\nCanvasFabric");
+            QInputMethodEvent typed;
+            typed.setCommitString(content);
+            QCoreApplication::sendEvent(edit, &typed);
+            fontSize->setText(QStringLiteral("44"));
+            tap({500, 260});
+            if (editor() || canvas.page().objects.size() != 1 || !canvas.canUndo())
+                return false;
+            const auto original = canvas.page().objects.constFirst();
+            if (original.kind != ObjectKind::Text || original.text != content || original.textSize != 44
+                || original.points.constFirst().position != QPointF(anchor) || original.outline().isEmpty())
+                return false;
+            const auto editAt = original.approximateBounds().center().toPoint();
+            tap(editAt);
+            if (!editor() || editor()->toPlainText() != content
+                || canvas.textEdit_->size->text() != QStringLiteral("44"))
+                return false;
+            editor()->setPlainText(QStringLiteral("将取消"));
+            QTest::keyClick(editor(), Qt::Key_Escape);
+            settle();
+            if (editor() || canvas.page().objects.first().text != content)
+                return false;
+            tap(editAt);
+            if (!editor())
+                return false;
+            const auto edited = QStringLiteral("已编辑\nSecond line");
+            editor()->setPlainText(edited);
+            QTest::keyClick(editor(), Qt::Key_Return, Qt::ControlModifier);
+            settle();
+            if (editor() || canvas.page().objects.size() != 1 || canvas.page().objects.first().id != original.id
+                || canvas.page().objects.first().text != edited)
+                return false;
+            canvas.undo();
+            if (canvas.page().objects.first().text != content)
+                return false;
+            canvas.redo();
+            if (canvas.page().objects.first().text != edited)
+                return false;
+
+            QTemporaryDir dir;
+            QString error;
+            const auto project = dir.filePath(QStringLiteral("text.canvasfabric"));
+            const auto png = dir.filePath(QStringLiteral("text.png"));
+            const auto pdf = dir.filePath(QStringLiteral("text.pdf"));
+            if (!dir.isValid() || !saveBoard(project, canvas.document(), error)
+                || !savePng(png, {canvas.page()}, error) || !saveSinglePdf(pdf, {{canvas.page()}}, error))
+                return false;
+            const auto reopened = openBoard(project, error);
+            const auto clipboard = decodeClipboard(encodeClipboard(canvas.page().objects));
+            if (!reopened || reopened->pages.first().objects.first().text != edited || !clipboard
+                || clipboard->first().outline() != canvas.page().objects.first().outline())
+                return false;
+            const QImage image(png);
+            QPoint glyph;
+            const auto shape = clipboard->first().outline();
+            for (const auto &polygon : shape.toSubpathPolygons()) {
+                const auto bounds = polygon.boundingRect().toAlignedRect();
+                for (int y = bounds.top(); y <= bounds.bottom() && glyph.isNull(); ++y) {
+                    for (int x = bounds.left(); x <= bounds.right(); ++x) {
+                        if (shape.contains(QPointF(x + .5, y + .5)) && image.pixelColor(x, y) != canvas.page().background) {
+                            glyph = {x, y};
+                            break;
+                        }
+                    }
+                }
+                if (!glyph.isNull())
+                    break;
+            }
+            auto objects = *clipboard;
+            if (glyph.isNull() || !eraseAlongPath(objects, {glyph}, 3) || !objects.isEmpty())
+                return false;
+        }
+        return true;
+    }
+
+    static bool textBoxDragAndFormatting(PenInput &pen)
+    {
+        BoardCanvas canvas(pen);
+        canvas.resize(640, 360);
+        BoardDocument document;
+        document.pages[0].size = canvas.size();
+        canvas.setDocument(document);
+        canvas.setTool(Tool::Text);
+        canvas.show();
+        QCoreApplication::processEvents();
+
+        const QPoint from(325, 235);
+        const QPoint to(115, 110);
+        const QRect drawn(to, QSize(210, 125));
+        const auto before = canvas.grab().toImage();
+        QTest::mousePress(&canvas, Qt::LeftButton, {}, from);
+        QMouseEvent move(QEvent::MouseMove, QPointF(to), canvas.mapToGlobal(QPointF(to)), Qt::NoButton,
+                         Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&canvas, &move);
+        if (!canvas.gesture_.textDragging || canvas.textDragRect(canvas.gesture_) != drawn
+            || canvas.grab().toImage() == before || !canvas.page().objects.isEmpty())
+            return false;
+        QTest::mouseRelease(&canvas, Qt::LeftButton, {}, to);
+        QCoreApplication::processEvents();
+        if (!canvas.textEdit_ || canvas.textEdit_->editor->parentWidget()->geometry() != drawn)
+            return false;
+
+        const auto content = QStringLiteral("A wrapped line of text with bold and italic styles.");
+        canvas.textEdit_->editor->setPlainText(content);
+        canvas.textEdit_->size->setText(QStringLiteral("40"));
+        canvas.textEdit_->bold->click();
+        canvas.textEdit_->italic->click();
+        canvas.textEdit_->underline->click();
+        const auto font = canvas.textEdit_->editor->font();
+        if (font.pixelSize() != 40 || !font.bold() || !font.italic() || !font.underline())
+            return false;
+        QTest::mouseClick(&canvas, Qt::LeftButton, {}, QPoint(600, 310));
+        QCoreApplication::processEvents();
+        if (canvas.textEdit_ || canvas.page().objects.size() != 1)
+            return false;
+        const auto styled = canvas.page().objects.first();
+        auto plain = styled;
+        plain.textBold = plain.textItalic = plain.textUnderline = false;
+        if (styled.text != content || styled.textSize != 40 || !styled.textBold || !styled.textItalic || !styled.textUnderline
+            || styled.textBox != QSizeF(198, 113) || styled.outline() == plain.outline()
+            || styled.outline().boundingRect().height() <= 40)
+            return false;
+        const auto recovered = decodeClipboard(encodeClipboard({styled}));
+        if (!recovered || recovered->first().outline() != styled.outline() || recovered->first().textBox != styled.textBox)
+            return false;
+
+        QTest::mouseClick(&canvas, Qt::LeftButton, {}, drawn.center());
+        QCoreApplication::processEvents();
+        if (!canvas.textEdit_ || !canvas.textEdit_->bold->isChecked() || !canvas.textEdit_->italic->isChecked()
+            || !canvas.textEdit_->underline->isChecked() || canvas.textEdit_->size->text() != QStringLiteral("40"))
+            return false;
+        canvas.textEdit_->bold->click();
+        QTest::keyClick(canvas.textEdit_->editor, Qt::Key_Return, Qt::ControlModifier);
+        if (canvas.textEdit_ || canvas.page().objects.first().textBold)
+            return false;
+        canvas.undo();
+        return canvas.page().objects.first().textBold;
+    }
+
+    static bool selectionCommandsKeepPenVisible(PenInput &pen)
+    {
+        for (const bool desktop : {false, true}) {
+            BoardCanvas canvas(pen, nullptr, desktop);
+            canvas.resize(640, 360);
+            BoardDocument document;
+            auto &page = document.pages.first();
+            page.size = canvas.size();
+            page.background = desktop ? QColor(Qt::transparent) : QColor(252, 253, 252);
+            BoardObject original;
+            original.points = {{QPointF(165, 125), {}}, {QPointF(255, 125), {}}};
+            page.objects = {original};
+            canvas.setDocument(document);
+            canvas.setMode(InputMode::Pen);
+            canvas.setTool(Tool::RectangleSelection);
+            if (desktop)
+                canvas.setDesktopCapture(true);
+            canvas.show();
+            QCoreApplication::processEvents();
+
+            PenSample sample;
+            sample.device = 7;
+            sample.deviceKey = QUuid::createUuid().toString();
+            sample.pointer = 51;
+            const auto send = [&](PenPhase phase, QPointF point) {
+                sample.phase = phase;
+                sample.local = point;
+                canvas.onPen(sample);
+            };
+            send(PenPhase::Down, {125, 90});
+            send(PenPhase::Move, {300, 168});
+            send(PenPhase::Up, {300, 168});
+            if (!canvas.hasSelection() || !canvas.selectionBar_->isVisible())
+                return false;
+
+            const auto buttons = canvas.selectionBar_->findChildren<QPushButton *>();
+            if (buttons.size() != 4 || !canvas.selectionPenPoint_->testAttribute(Qt::WA_TransparentForMouseEvents))
+                return false;
+            QPushButton *copy = nullptr;
+            for (auto *button : buttons) {
+                const auto position = button->mapTo(&canvas, button->rect().center());
+                send(PenPhase::Hover, position);
+                const auto image = canvas.grab();
+                if (button->icon().isNull() || canvas.hoveredSelectionButton_ != button
+                    || canvas.selectionButtonAt(position) != button || !canvas.selectionPenPoint_->isVisible()
+                    || canvas.selectionPenPoint_->pos() + QPoint(5, 5) != position
+                    || image.toImage().pixelColor((QPointF(position) * image.devicePixelRatio()).toPoint()) != QColor(25, 47, 72))
+                    return false;
+                if (button->text() == QStringLiteral("复制"))
+                    copy = button;
+            }
+            if (!copy)
+                return false;
+            const auto copyPosition = copy->mapTo(&canvas, copy->rect().center());
+            const QSignalSpy clicked(copy, &QPushButton::clicked);
+            send(PenPhase::Down, copyPosition);
+            if (!copy->isDown() || !canvas.selectionPenPoint_->isVisible())
+                return false;
+            send(PenPhase::Up, copyPosition);
+            QCoreApplication::processEvents();
+            if (clicked.count() != 1 || canvas.page().objects.size() != 1 || canvas.modified())
+                return false;
+
+            const QPointF outside(20, 300);
+            send(PenPhase::Hover, outside);
+            if (canvas.hoveredSelectionButton_ || !canvas.selectionPenPoint_->isHidden() || canvas.penCursor_ != outside)
+                return false;
+            send(PenPhase::Hover, copyPosition);
+            send(PenPhase::Cancel, copyPosition);
+            if (canvas.hoveredSelectionButton_ || !canvas.selectionPenPoint_->isHidden() || canvas.penCursor_)
+                return false;
+        }
+        return true;
+    }
+
     static bool desktopSideEraserClearsLaserWithoutErasingInk(PenInput &pen)
     {
         BoardCanvas canvas(pen, nullptr, true);
@@ -759,6 +1052,10 @@ int main(int argc, char **argv)
     const bool sideLassoPreviewPassed = BoardEditingTest::sideLassoShowsPreviewInsideExistingSelection(pen);
     const bool laserFadePassed = laserTrailsFadeAndStayOutOfProjects(pen);
     const bool laserSideErasePassed = BoardEditingTest::desktopSideEraserClearsLaserWithoutErasingInk(pen);
+    const bool selectionPointerPassed = BoardEditingTest::selectionCommandsKeepPenVisible(pen);
+    const bool mousePanPassed = BoardEditingTest::middleMousePansOnlyWhiteboard(pen);
+    const bool textPassed = BoardEditingTest::textCanBeEnteredEditedAndExported(pen);
+    const bool textBoxPassed = BoardEditingTest::textBoxDragAndFormatting(pen);
     if (!lassoPassed)
         qCritical("Lasso selection included the surrounding rectangle or failed to select the enclosed ink.");
     if (!eraserPassed)
@@ -789,7 +1086,15 @@ int main(int argc, char **argv)
         qCritical("Laser ink did not render, fade, clear on eraser selection, or stay out of saved content.");
     if (!laserSideErasePassed)
         qCritical("The desktop eraser side key failed to clear laser ink independently of board ink.");
+    if (!selectionPointerPassed)
+        qCritical("The pen marker or button hover failed on the selection commands in whiteboard or annotation mode.");
+    if (!mousePanPassed)
+        qCritical("Middle-mouse dragging did not pan the whiteboard without editing or panned desktop annotations.");
+    if (!textPassed)
+        qCritical("Text entry, editing, history, serialization, erasing or export failed.");
+    if (!textBoxPassed)
+        qCritical("Dragged text boxes or editable text formatting failed.");
     return lassoPassed && eraserPassed && intermittentSidePassed && recordedEraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
         && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed && sideLassoPreviewPassed
-        && laserFadePassed && laserSideErasePassed ? 0 : 1;
+        && laserFadePassed && laserSideErasePassed && selectionPointerPassed && mousePanPassed && textPassed && textBoxPassed ? 0 : 1;
 }

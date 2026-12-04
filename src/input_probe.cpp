@@ -1,4 +1,6 @@
 #include "desktop_pointer_probe.h"
+#include "ui_language.h"
+
 #include "ink_geometry.h"
 #include "pen_input.h"
 
@@ -127,24 +129,24 @@ protected:
 
     void mousePressEvent(QMouseEvent *event) override
     {
-        reportMouse(QStringLiteral("按下"), *event);
+        reportMouse(uiText("按下"), *event);
     }
 
     void mouseReleaseEvent(QMouseEvent *event) override
     {
-        reportMouse(QStringLiteral("松开"), *event);
+        reportMouse(uiText("松开"), *event);
     }
 
     void mouseDoubleClickEvent(QMouseEvent *event) override
     {
-        reportMouse(QStringLiteral("双击"), *event);
+        reportMouse(uiText("双击"), *event);
     }
 
     void mouseMoveEvent(QMouseEvent *event) override
     {
         if (event->buttons() != Qt::NoButton && !mouseDragLogged_) {
             mouseDragLogged_ = true;
-            reportMouse(QStringLiteral("拖动"), *event);
+            reportMouse(uiText("拖动"), *event);
         }
         event->accept();
     }
@@ -152,15 +154,15 @@ protected:
     void wheelEvent(QWheelEvent *event) override
     {
         const auto delta = event->angleDelta();
-        report_(QStringLiteral("叠层收到滚动 x=%1 y=%2").arg(delta.x()).arg(delta.y()));
+        report_(uiText("叠层收到滚动 x=%1 y=%2").arg(delta.x()).arg(delta.y()));
         event->accept();
     }
 
 private:
     void reportMouse(const QString &action, QMouseEvent &event)
     {
-        mouseDragLogged_ = action == QStringLiteral("拖动");
-        report_(QStringLiteral("叠层收到鼠标%1（键 %2，坐标 %3,%4）")
+        mouseDragLogged_ = action == uiText("拖动");
+        report_(uiText("叠层收到鼠标%1（键 %2，坐标 %3,%4）")
                     .arg(action).arg(static_cast<int>(event.button()))
                     .arg(qRound(event.position().x())).arg(qRound(event.position().y())));
         event.accept();
@@ -173,7 +175,7 @@ private:
             signalsByDevice_.insert(sample.device, sample.signalsHeld);
             const auto pressed = sample.signalsHeld & ~previousSignals;
             const auto released = previousSignals & ~sample.signalsHeld;
-            report_(QStringLiteral("笔 %1 按下 %2｜松开 %3｜标志 0x%4｜变化 %5")
+            report_(uiText("笔 %1 按下 %2｜松开 %3｜标志 0x%4｜变化 %5")
                         .arg(deviceLabel(sample.device), penSignalList(pressed), penSignalList(released))
                         .arg(sample.nativePenFlags, 0, 16).arg(sample.nativeButtonChange));
         }
@@ -182,7 +184,7 @@ private:
             active_.clear();
             minPressure_ = std::numeric_limits<qreal>::infinity();
             maxPressure_ = -std::numeric_limits<qreal>::infinity();
-            report_(QStringLiteral("叠层收到落笔（设备 %1，指针 %2，屏幕像素 %3,%4）")
+            report_(uiText("叠层收到落笔（设备 %1，指针 %2，屏幕像素 %3,%4）")
                         .arg(deviceLabel(sample.device)).arg(sample.pointer)
                         .arg(qRound(sample.screenPixels.x())).arg(qRound(sample.screenPixels.y())));
         }
@@ -201,8 +203,8 @@ private:
         case PenPhase::Up: {
             const QString pressure = minPressure_ <= maxPressure_
                 ? QStringLiteral("%1～%2").arg(minPressure_, 0, 'f', 3).arg(maxPressure_, 0, 'f', 3)
-                : QStringLiteral("固定线宽");
-            report_(QStringLiteral("叠层收到抬笔（%1 个采样，压感 %2）").arg(active_.size()).arg(pressure));
+                : uiText("固定线宽");
+            report_(uiText("叠层收到抬笔（%1 个采样，压感 %2）").arg(active_.size()).arg(pressure));
             if (!active_.isEmpty())
                 strokes_.append(inkOutline(active_, brush_));
             active_.clear();
@@ -211,7 +213,7 @@ private:
             break;
         }
         case PenPhase::Cancel:
-            report_(QStringLiteral("落笔中断，已清除临时状态"));
+            report_(uiText("落笔中断，已清除临时状态"));
             active_.clear();
             activePointer_ = 0;
             update();
@@ -243,14 +245,14 @@ public:
     {
         setAttribute(Qt::WA_ShowWithoutActivating);
         setAttribute(Qt::WA_QuitOnClose);
-        setWindowTitle(QStringLiteral("CanvasFabric · 输入诊断"));
+        setWindowTitle(uiText("CanvasFabric · 输入诊断"));
         resize(570, 300);
         auto *layout = new QVBoxLayout(this);
         auto *modeRow = new QHBoxLayout;
         screen_ = new QComboBox;
-        capture_ = new QPushButton(QStringLiteral("接收输入"));
-        transparent_ = new QPushButton(QStringLiteral("整层透传"));
-        deviceObservation_ = new QPushButton(QStringLiteral("记录设备切换"));
+        capture_ = new QPushButton(uiText("接收输入"));
+        transparent_ = new QPushButton(uiText("整层透传"));
+        deviceObservation_ = new QPushButton(uiText("记录设备切换"));
         deviceObservation_->setCheckable(true);
         auto *modeGroup = new QButtonGroup(this);
         for (auto *button : {capture_, transparent_}) {
@@ -262,7 +264,7 @@ public:
         modeRow->addWidget(capture_);
         modeRow->addWidget(transparent_);
         layout->addLayout(modeRow);
-        auto *description = new QLabel(QStringLiteral("在面板外分别试笔、鼠标拖拽和触控板滚动，对照下方日志与原窗口。"));
+        auto *description = new QLabel(uiText("在面板外分别试笔、鼠标拖拽和触控板滚动，对照下方日志与原窗口。"));
         description->setWordWrap(true);
         layout->addWidget(description);
         captureStatus_ = new QLabel;
@@ -273,9 +275,9 @@ public:
         log_->setMaximumBlockCount(5000);
         layout->addWidget(log_);
         auto *actions = new QHBoxLayout;
-        auto *clear = new QPushButton(QStringLiteral("清除墨迹"));
-        auto *save = new QPushButton(QStringLiteral("保存日志…"));
-        auto *exit = new QPushButton(QStringLiteral("退出"));
+        auto *clear = new QPushButton(uiText("清除墨迹"));
+        auto *save = new QPushButton(uiText("保存日志…"));
+        auto *exit = new QPushButton(uiText("退出"));
         actions->addStretch();
         actions->addWidget(deviceObservation_);
         actions->addWidget(clear);
@@ -305,16 +307,16 @@ public:
         deviceTimeout_.setSingleShot(true);
         connect(&deviceTimeout_, &QTimer::timeout, this, [this] {
             deviceObservation_->setChecked(false);
-            log(QStringLiteral("设备切换诊断到时结束。"));
+            log(uiText("设备切换诊断到时结束。"));
         });
         connect(&countdown_, &QTimer::timeout, this, [this] {
             const auto remaining = CaptureSeconds * 1000 - captureTime_.elapsed();
             if (remaining <= 0)
-                returnToTransparent(QStringLiteral("试验时间到，已恢复整层透传"));
+                returnToTransparent(uiText("试验时间到，已恢复整层透传"));
             else
                 showCaptureStatus(static_cast<int>((remaining + 999) / 1000));
         });
-        log(QStringLiteral("输入后端 WM_POINTER｜记录笔标志、Windows 指针属性和原始开关值｜设备编号仅用于本次运行"));
+        log(uiText("输入后端 WM_POINTER｜记录笔标志、Windows 指针属性和原始开关值｜设备编号仅用于本次运行"));
         refreshScreens();
     }
 
@@ -326,7 +328,7 @@ protected:
             if (msg.message == WM_INPUT)
                 deviceProbe_.observeRawInput(reinterpret_cast<HRAWINPUT>(msg.lParam));
             if (msg.message == WM_HOTKEY && msg.wParam == EmergencyHotkey) {
-                returnToTransparent(QStringLiteral("已通过键盘恢复整层透传"));
+                returnToTransparent(uiText("已通过键盘恢复整层透传"));
                 if (result)
                     *result = 0;
                 return true;
@@ -394,25 +396,25 @@ private:
         if (!surface_.isVisible()
             || !deviceProbe_.start(reinterpret_cast<HWND>(winId()), nativeRect(surface_), nativeRect(*this))) {
             stopDeviceObservation();
-            log(QStringLiteral("设备切换诊断未启动。"));
+            log(uiText("设备切换诊断未启动。"));
             return;
         }
-        deviceObservation_->setText(QStringLiteral("停止记录设备"));
+        deviceObservation_->setText(uiText("停止记录设备"));
         deviceTimeout_.start(CaptureSeconds * 1000);
-        log(QStringLiteral("设备切换诊断开始（45 秒）。透传时依次试笔悬停、笔尖轻点、鼠标单击和触控板滚动。"));
+        log(uiText("设备切换诊断开始（45 秒）。透传时依次试笔悬停、笔尖轻点、鼠标单击和触控板滚动。"));
     }
 
     void stopDeviceObservation()
     {
         if (deviceProbe_.active()) {
             deviceProbe_.stop();
-            log(QStringLiteral("设备切换诊断已停止。"));
+            log(uiText("设备切换诊断已停止。"));
         }
         deviceTimeout_.stop();
         if (deviceObservation_) {
             const QSignalBlocker blocker(deviceObservation_);
             deviceObservation_->setChecked(false);
-            deviceObservation_->setText(QStringLiteral("记录设备切换"));
+            deviceObservation_->setText(uiText("记录设备切换"));
         }
     }
 
@@ -433,8 +435,8 @@ private:
     void showCaptureStatus(int seconds)
     {
         captureStatus_->setText(hotkeyRegistered_
-            ? QStringLiteral("%1 秒后自动透传。Ctrl+Alt+Shift+F9 可立即透传。").arg(seconds)
-            : QStringLiteral("%1 秒后自动透传。也可点击「整层透传」立即恢复。").arg(seconds));
+            ? uiText("%1 秒后自动透传。Ctrl+Alt+Shift+F9 可立即透传。").arg(seconds)
+            : uiText("%1 秒后自动透传。也可点击「整层透传」立即恢复。").arg(seconds));
     }
 
     void refreshScreens()
@@ -475,7 +477,7 @@ private:
             showCaptureStatus(CaptureSeconds);
             countdown_.start();
         } else {
-            captureStatus_->setText(QStringLiteral("整层透传已开启。"));
+            captureStatus_->setText(uiText("整层透传已开启。"));
         }
         surface_.showOn(*screen, capture_->isChecked());
         refreshDeviceArea();
@@ -492,15 +494,15 @@ private:
 
     void saveLog()
     {
-        const auto name = QFileDialog::getSaveFileName(this, QStringLiteral("保存输入日志"),
+        const auto name = QFileDialog::getSaveFileName(this, uiText("保存输入日志"),
                                                        QStringLiteral("CanvasFabric-input.txt"),
-                                                       QStringLiteral("文本文件 (*.txt)"));
+                                                       uiText("文本文件 (*.txt)"));
         if (name.isEmpty())
             return;
         QSaveFile file(name);
         const auto contents = log_->toPlainText().toUtf8();
         if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size() || !file.commit())
-            QMessageBox::warning(this, QStringLiteral("日志保存失败"), file.errorString());
+            QMessageBox::warning(this, uiText("日志保存失败"), file.errorString());
     }
 
     PenInput pen_;
@@ -524,12 +526,13 @@ private:
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
+    canvasfabric::initializeUiLanguage(app);
     app.setApplicationName(QStringLiteral("CanvasFabricInputProbe"));
     QLockFile instance(QDir::temp().filePath(QStringLiteral("CanvasFabricInputProbe.lock")));
     instance.setStaleLockTime(0);
     if (!instance.tryLock()) {
-        QMessageBox::information(nullptr, QStringLiteral("CanvasFabric · 输入诊断"),
-                                 QStringLiteral("输入诊断正在运行，或暂时无法获得运行锁。"));
+        QMessageBox::information(nullptr, canvasfabric::uiText("CanvasFabric · 输入诊断"),
+                                 canvasfabric::uiText("输入诊断正在运行，或暂时无法获得运行锁。"));
         return 1;
     }
     canvasfabric::ProbePanel panel;

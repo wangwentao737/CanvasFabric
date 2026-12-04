@@ -1,4 +1,6 @@
 #include "pen_input.h"
+#include "ui_language.h"
+
 
 #include <QCoreApplication>
 #include <QPoint>
@@ -63,12 +65,12 @@ std::pair<QString, QString> describeDevice(HANDLE handle)
 QString pointerMessageName(UINT message)
 {
     switch (message) {
-    case WM_POINTERENTER: return QStringLiteral("进入");
-    case WM_POINTERLEAVE: return QStringLiteral("离开");
-    case WM_POINTERDOWN: return QStringLiteral("落笔");
-    case WM_POINTERUPDATE: return QStringLiteral("更新");
-    case WM_POINTERUP: return QStringLiteral("抬笔");
-    case WM_POINTERCAPTURECHANGED: return QStringLiteral("捕获变化");
+    case WM_POINTERENTER: return uiText("进入");
+    case WM_POINTERLEAVE: return uiText("离开");
+    case WM_POINTERDOWN: return uiText("落笔");
+    case WM_POINTERUPDATE: return uiText("更新");
+    case WM_POINTERUP: return uiText("抬笔");
+    case WM_POINTERCAPTURECHANGED: return uiText("捕获变化");
     default: return QStringLiteral("0x%1").arg(message, 0, 16);
     }
 }
@@ -119,12 +121,12 @@ RawPointerProperties pointerProperties(HANDLE device)
 {
     UINT32 count = 0;
     if (!GetPointerDeviceProperties(device, &count, nullptr))
-        return {{}, QStringLiteral("读取属性失败（%1）").arg(GetLastError())};
+        return {{}, uiText("读取属性失败（%1）").arg(GetLastError())};
     if (count == 0 || count > 4096)
-        return {{}, QStringLiteral("属性数量 %1").arg(count)};
+        return {{}, uiText("属性数量 %1").arg(count)};
     std::vector<POINTER_DEVICE_PROPERTY> properties(count);
     if (!GetPointerDeviceProperties(device, &count, properties.data()))
-        return {{}, QStringLiteral("读取属性失败（%1）").arg(GetLastError())};
+        return {{}, uiText("读取属性失败（%1）").arg(GetLastError())};
     properties.resize(std::min<size_t>(count, properties.size()));
     QStringList usages;
     RawPointerProperties result;
@@ -136,8 +138,8 @@ RawPointerProperties pointerProperties(HANDLE device)
             usages.append(hidUsage(property));
         }
     }
-    result.description = QStringLiteral("%1 项属性，使用原始字段 %2")
-        .arg(count).arg(usages.isEmpty() ? QStringLiteral("无") : usages.join(QLatin1Char(' ')));
+    result.description = uiText("%1 项属性，使用原始字段 %2")
+        .arg(count).arg(usages.isEmpty() ? uiText("无") : usages.join(QLatin1Char(' ')));
     return result;
 }
 
@@ -168,18 +170,18 @@ struct PenInput::NativePointerData {
         if (it == properties.end()) {
             it = properties.insert(device, pointerProperties(info.sourceDevice));
             if (report) {
-                report(QStringLiteral("设备 0x%1 · Windows 指针设备属性 · %2").arg(device, 0, 16).arg(it->description));
+                report(uiText("设备 0x%1 · Windows 指针设备属性 · %2").arg(device, 0, 16).arg(it->description));
             }
         }
         RawPenData result;
         if (it->fields.empty()) {
-            result.trace = QStringLiteral("无原始笔数据");
+            result.trace = uiText("无原始笔数据");
             return result;
         }
         QVarLengthArray<LONG, 16> values(static_cast<qsizetype>(it->fields.size()));
         if (!GetRawPointerDeviceData(info.pointerId, 1, static_cast<UINT32>(it->fields.size()),
                                      it->fields.data(), values.data())) {
-            result.trace = QStringLiteral("读取原始笔数据失败（%1）").arg(GetLastError());
+            result.trace = uiText("读取原始笔数据失败（%1）").arg(GetLastError());
             return result;
         }
         QStringList switches;
@@ -230,13 +232,13 @@ struct PenInput::NativePointerData {
             previous.state = fingerprint;
             previous.loggedTime = info.dwTime;
             const auto queuedMs = std::max<LONG>(0, static_cast<LONG>(receivedAt - info.dwTime));
-            const auto movement = displaced ? QStringLiteral(" · 相邻样本位移 %1 px／%2 ms").arg(distance).arg(deltaMs) : QString{};
+            const auto movement = displaced ? uiText(" · 相邻样本位移 %1 px／%2 ms").arg(distance).arg(deltaMs) : QString{};
             report(QStringLiteral("笔#%1 %2 · 帧 %3 · 压力 %4 · %5 · 原始压力 %6 · 屏幕像素 (%7, %8)"
                                   " · 合并帧 %9 · 消息延迟 %10 ms%11")
                        .arg(info.pointerId).arg(pointerMessageName(message)).arg(info.frameId)
-                       .arg(pen.penMask & PEN_MASK_PRESSURE ? QString::number(pen.pressure) : QStringLiteral("无"))
+                       .arg(pen.penMask & PEN_MASK_PRESSURE ? QString::number(pen.pressure) : uiText("无"))
                        .arg(state)
-                       .arg(switches.reportedPressure ? QString::number(*switches.reportedPressure) : QStringLiteral("无"))
+                       .arg(switches.reportedPressure ? QString::number(*switches.reportedPressure) : uiText("无"))
                        .arg(position.x()).arg(position.y()).arg(info.historyCount)
                        .arg(queuedMs).arg(movement));
         }
@@ -258,11 +260,11 @@ int comparePenFrames(quint64 performance, quint32 frame, quint64 previousPerform
 QString penSignalName(quint32 signal)
 {
     switch (signal) {
-    case Barrel: return QStringLiteral("笔身按钮");
-    case Eraser: return QStringLiteral("擦除／倒置标志");
-    case Button4: return QStringLiteral("笔按钮 4");
-    case Button5: return QStringLiteral("笔按钮 5");
-    default: return QStringLiteral("无");
+    case Barrel: return uiText("笔身按钮");
+    case Eraser: return uiText("擦除／倒置标志");
+    case Button4: return uiText("笔按钮 4");
+    case Button5: return uiText("笔按钮 5");
+    default: return uiText("无");
     }
 }
 
@@ -309,11 +311,11 @@ void PenInput::recordCanvasDiagnostic(const QString &line) const
         DWORD owner = 0;
         if (const auto window = WindowFromPoint(cursor.ptScreenPos))
             GetWindowThreadProcessId(window, &owner);
-        diagnostic_(line + QStringLiteral(" · 系统光标屏幕坐标 (%1, %2) · 状态 0x%3 · 系统箭头 %4 · 光标在本程序上 %5")
+        diagnostic_(line + uiText(" · 系统光标屏幕坐标 (%1, %2) · 状态 0x%3 · 系统箭头 %4 · 光标在本程序上 %5")
                                 .arg(cursor.ptScreenPos.x).arg(cursor.ptScreenPos.y).arg(cursor.flags, 0, 16)
                                 .arg(cursor.hCursor == LoadCursorW(nullptr, IDC_ARROW)).arg(owner == GetCurrentProcessId()));
     } else {
-        diagnostic_(line + QStringLiteral(" · 系统光标不可查询"));
+        diagnostic_(line + uiText(" · 系统光标不可查询"));
     }
 }
 
@@ -428,12 +430,12 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
         if (report && (!result || promoted || sideKeyRight)
             && (msg.message == WM_RBUTTONDOWN || msg.message == WM_RBUTTONUP
                 || msg.message == WM_XBUTTONDOWN || msg.message == WM_XBUTTONUP)) {
-            QString source = QStringLiteral("未标记为笔");
+            QString source = uiText("未标记为笔");
             if (promoted)
-                source = QStringLiteral("系统标记为由笔合成");
+                source = uiText("系统标记为由笔合成");
             else if (sideKeyRight)
-                source = QStringLiteral("已拦截侧键兼容右击");
-            report(QStringLiteral("窗口鼠标消息 0x%1 · %2").arg(msg.message, 0, 16).arg(source));
+                source = uiText("已拦截侧键兼容右击");
+            report(uiText("窗口鼠标消息 0x%1 · %2").arg(msg.message, 0, 16).arg(source));
         }
         if (promoted || sideKeyRight)
             return consume();
@@ -452,7 +454,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
             return false;
         if (report) {
             nativeData_->traceFrames.remove(id);
-            report(QStringLiteral("笔#%1 %2").arg(id).arg(pointerMessageName(msg.message)));
+            report(uiText("笔#%1 %2").arg(id).arg(pointerMessageName(msg.message)));
         }
         pointers_.remove(id);
         state.sample.phase = PenPhase::Cancel;
@@ -468,7 +470,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
     POINTER_PEN_INFO current{};
     if (!GetPointerPenInfo(id, &current)) {
         if (report)
-            report(QStringLiteral("笔#%1 %2 · GetPointerPenInfo 失败（%3）")
+            report(uiText("笔#%1 %2 · GetPointerPenInfo 失败（%3）")
                 .arg(id).arg(pointerMessageName(msg.message)).arg(GetLastError()));
         if (state.window == window) {
             nativeData_->traceFrames.remove(id);
