@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QCache>
 #include <QColor>
+#include <QImage>
 #include <QSet>
 #include <QSizeF>
 #include <QString>
@@ -15,8 +16,10 @@ class QFont;
 
 namespace canvasfabric {
 
-enum class ObjectKind { Stroke, Line, Rectangle, Ellipse, Text };
+enum class ObjectKind { Stroke, Line, Rectangle, Ellipse, Text, Image };
 inline constexpr qsizetype MaximumBoardTextLength = 4096;
+inline constexpr qint64 MaximumBoardImagePixels = 64 * 1024 * 1024;
+inline constexpr int MaximumBoardImageSide = 4096;
 inline constexpr qreal BoardTextBoxPadding = 6;
 inline const QString BoardTextFamily = QStringLiteral("Microsoft YaHei UI");
 
@@ -32,8 +35,11 @@ struct BoardObject {
     bool textBold = false;
     bool textItalic = false;
     bool textUnderline = false;
+    QImage image;
+    qreal imageRotation = 0;
 
     QFont textFont(int pixelSize) const;
+    QRectF imageRect() const;
     QPainterPath outline() const;
     QRectF approximateBounds() const;
     void transform(qreal scale, QPointF anchor, QPointF offset);
@@ -96,6 +102,9 @@ private:
 };
 
 void paintObjects(QPainter &painter, const QList<BoardObject> &objects);
+void paintObject(QPainter &painter, const BoardObject &object, BoardGeometryCache *geometry = nullptr);
+qint64 boardImagePixels(const QList<BoardObject> &objects);
+QImage readBoardImage(const QString &fileName, QString &error);
 QRectF objectBounds(const QList<BoardObject> &objects);
 QRectF pageBounds(const BoardPage &page);
 bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal radius, bool wholeObject,

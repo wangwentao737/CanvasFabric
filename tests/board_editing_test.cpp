@@ -2,10 +2,14 @@
 #include "../src/board_export.h"
 
 #include <QApplication>
+#include <QBuffer>
+#include <QClipboard>
 #include <QDebug>
+#include <QFile>
 #include <QInputMethodEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -163,6 +167,18 @@ public:
             canvas.redo();
             if (canvas.page().objects.first().text != edited)
                 return false;
+            if (!desktop) {
+                canvas.setTool(Tool::Cursor);
+                tap(editAt);
+                if (!canvas.hasSelection() || !canvas.selectionEditText_->isVisible())
+                    return false;
+                canvas.selectionEditText_->click();
+                settle();
+                if (!editor() || editor()->toPlainText() != edited)
+                    return false;
+                QTest::keyClick(editor(), Qt::Key_Escape);
+                settle();
+            }
 
             QTemporaryDir dir;
             QString error;
@@ -299,7 +315,8 @@ public:
             if (!canvas.hasSelection() || !canvas.selectionBar_->isVisible())
                 return false;
 
-            const auto buttons = canvas.selectionBar_->findChildren<QPushButton *>();
+            auto buttons = canvas.selectionBar_->findChildren<QPushButton *>();
+            buttons.removeIf([](QPushButton *button) { return !button->isVisible(); });
             if (buttons.size() != 4 || !canvas.selectionPenPoint_->testAttribute(Qt::WA_TransparentForMouseEvents))
                 return false;
             QPushButton *copy = nullptr;
@@ -337,6 +354,278 @@ public:
                 return false;
         }
         return true;
+    }
+
+    static bool insertedImagesRemainEditableAndExportable(PenInput &pen)
+    {
+        QTemporaryDir files;
+        if (!files.isValid())
+            return false;
+        const QColor red(193, 43, 59);
+        const QColor blue(28, 75, 193);
+        QImage source(160, 100, QImage::Format_ARGB32);
+        source.fill(red);
+        const auto inputPath = files.filePath(QStringLiteral("picture.png"));
+        QString error;
+        if (!source.save(inputPath))
+            return false;
+
+        BoardCanvas canvas(pen);
+        canvas.resize(640, 360);
+        BoardDocument initial;
+        initial.pages.first().size = canvas.size();
+        BoardObject line;
+        line.color = blue;
+        line.brush = {8, 8, 1};
+        line.points = {{QPointF(120, 180), {}}, {QPointF(510, 180), {}}};
+        initial.pages.first().objects = {line};
+        canvas.setDocument(initial);
+        canvas.setTool(Tool::Cursor);
+        canvas.show();
+        QCoreApplication::processEvents();
+        if (!canvas.insertImage(readBoardImage(inputPath, error)) || !canvas.hasSelection())
+            return false;
+        const auto picture = canvas.page().objects.back().id;
+        const QPoint center(320, 180);
+        const auto atCenter = [&] {
+            const auto frame = canvas.grab();
+            return frame.toImage().pixelColor((QPointF(center) * frame.devicePixelRatio()).toPoint());
+        };
+        if (atCenter() != red)
+            return false;
+        canvas.selectionLower_->click();
+        if (canvas.page().objects.front().id != picture || atCenter() != blue)
+            return false;
+        canvas.selectionRaise_->click();
+        if (canvas.page().objects.back().id != picture || atCenter() != red)
+            return false;
+
+        canvas.setTool(Tool::PointEraser);
+        QTest::mousePress(&canvas, Qt::LeftButton, {}, center);
+        if (atCenter() != red)
+            return false;
+        QTest::mouseRelease(&canvas, Qt::LeftButton, {}, center);
+        if (canvas.page().objects.back().id != picture || canvas.page().objects.size() != 3)
+            return false;
+        canvas.undo();
+
+        canvas.setTool(Tool::Cursor);
+        const auto drag = [&](QPoint from, QPoint to) {
+            QTest::mousePress(&canvas, Qt::LeftButton, {}, from);
+            QTest::mouseMove(&canvas, to);
+            QTest::mouseRelease(&canvas, Qt::LeftButton, {}, to);
+        };
+        drag(center, center + QPoint(42, -15));
+        auto moved = canvas.page().objects.back();
+        if (!canvas.hasSelection() || moved.imageRect().center() != QPointF(center + QPoint(42, -15)))
+            return false;
+
+        const auto scaleBox = canvas.visibleSelection();
+        drag(scaleBox.bottomRight().toPoint(), (scaleBox.bottomRight() + QPointF(46, 31)).toPoint());
+        const auto scaled = canvas.page().objects.back();
+        if (scaled.imageRect().width() <= moved.imageRect().width()
+            || !qFuzzyCompare(scaled.imageRect().width() / scaled.imageRect().height(), 1.6))
+            return false;
+
+        const auto box = canvas.visibleSelection();
+        const QPoint handle(qRound(box.center().x()), qRound(box.top() - 22));
+        const auto pivot = scaled.imageRect().center().toPoint();
+        drag(handle, pivot + QPoint(pivot.y() - handle.y(), handle.x() - pivot.x()));
+        const auto rotated = canvas.page().objects.back();
+        if (std::abs(rotated.imageRotation - 90) > 2 || rotated.approximateBounds().height() <= rotated.approximateBounds().width())
+            return false;
+
+        const auto project = files.filePath(QStringLiteral("picture.canvasfabric"));
+        const auto png = files.filePath(QStringLiteral("picture-export.png"));
+        QFile pdf(files.filePath(QStringLiteral("picture-export.pdf")));
+        if (!saveBoard(project, canvas.document(), error) || !savePng(png, {canvas.page()}, error)
+            || !saveSinglePdf(pdf.fileName(), {{canvas.page()}}, error))
+            return false;
+        const auto saved = openBoard(project, error);
+        if (!saved || !pdf.open(QIODevice::ReadOnly) || !pdf.readAll().contains("/Subtype /Image"))
+            return false;
+        const auto &reopened = saved->pages.first().objects.back();
+        if (reopened.id != picture || reopened.image.pixelColor(1, 1) != red
+            || reopened.imageRect() != rotated.imageRect() || reopened.imageRotation != rotated.imageRotation
+            || QImage(png).pixelColor(rotated.imageRect().center().toPoint()) != red)
+            return false;
+
+        canvas.saveSelection();
+        canvas.pasteSelection();
+        const auto &copy = canvas.page().objects.back();
+        return copy.id != picture && copy.kind == ObjectKind::Image && copy.imageRotation == rotated.imageRotation;
+    }
+
+    static bool clipboardContentPastesAsEditableObjects(PenInput &pen)
+    {
+        BoardCanvas canvas(pen);
+        canvas.resize(640, 360);
+        BoardDocument document;
+        document.pages.first().size = canvas.size();
+        canvas.setDocument(document);
+        canvas.setTool(Tool::Cursor);
+        canvas.show();
+        canvas.setFocus();
+        QCoreApplication::processEvents();
+
+        auto *clipboard = QApplication::clipboard();
+        const auto paste = [](QWidget *widget) { QTest::keyClick(widget, Qt::Key_V, Qt::ControlModifier); };
+        clipboard->setText(QStringLiteral("从剪贴板粘贴\r\nSecond line"));
+        paste(&canvas);
+        const auto &objects = canvas.page().objects;
+        if (!canvas.hasSelection() || objects.size() != 1 || objects.first().kind != ObjectKind::Text
+            || objects.first().text != QStringLiteral("从剪贴板粘贴\nSecond line") || objects.first().textSize != 24)
+            return false;
+        canvas.saveSelection();
+        if (clipboard->text() != objects.first().text)
+            return false;
+        canvas.selectionEditText_->click();
+        auto *editor = canvas.findChild<QPlainTextEdit *>(QStringLiteral("canvasTextInput"));
+        if (!editor || !editor->isVisible())
+            return false;
+        editor->selectAll();
+        clipboard->setText(QStringLiteral("保留在文本框内"));
+        paste(editor);
+        if (editor->toPlainText() != QStringLiteral("保留在文本框内") || canvas.page().objects.size() != 1)
+            return false;
+        QTest::keyClick(editor, Qt::Key_Return, Qt::ControlModifier);
+        if (canvas.page().objects.first().text != QStringLiteral("保留在文本框内"))
+            return false;
+
+        const QColor color(27, 95, 167, 139);
+        QImage image(80, 45, QImage::Format_ARGB32);
+        image.fill(color);
+        clipboard->setImage(image);
+        paste(&canvas);
+        if (canvas.page().objects.size() != 2 || canvas.page().objects.last().kind != ObjectKind::Image
+            || canvas.page().objects.last().image.pixelColor(0, 0) != color || !canvas.hasSelection())
+            return false;
+        if (QLineF(canvas.page().objects.last().imageRect().center(), canvas.rect().center()).length() > 1)
+            return false;
+        canvas.undo();
+        if (canvas.page().objects.size() != 1)
+            return false;
+
+        QByteArray png;
+        QBuffer buffer(&png);
+        if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
+            return false;
+        auto *mime = new QMimeData;
+        mime->setText(QStringLiteral("图片的备选文字"));
+        mime->setData(QStringLiteral("image/png"), png);
+        clipboard->setMimeData(mime);
+        const QPointF target(180, 120);
+        if (!canvas.canPaste() || !canvas.pasteSelection(target) || canvas.page().objects.size() != 2
+            || canvas.page().objects.last().image.pixelColor(0, 0) != color
+            || canvas.page().objects.last().imageRect().center() != target)
+            return false;
+
+        clipboard->clear();
+        return !canvas.canPaste() && !canvas.pasteSelection() && canvas.page().objects.size() == 2;
+    }
+
+    static bool desktopLassoSelectsRotatedImages(PenInput &pen)
+    {
+        BoardCanvas canvas(pen, nullptr, true);
+        canvas.resize(640, 360);
+        BoardDocument document;
+        auto &page = document.pages.first();
+        page.size = canvas.size();
+        page.background = Qt::transparent;
+        BoardObject line;
+        line.points = {{QPointF(210, 140), {}}, {QPointF(370, 140), {}}};
+        BoardObject image;
+        image.kind = ObjectKind::Image;
+        image.image = QImage(200, 60, QImage::Format_ARGB32);
+        image.image.fill(Qt::blue);
+        image.points = {{QPointF(200, 150), {}}, {QPointF(400, 210), {}}};
+        image.imageRotation = 45;
+        page.objects = {line, image};
+        canvas.setDocument(document);
+        canvas.setTool(Tool::Lasso);
+
+        PenSample sample;
+        sample.pointer = 47;
+        sample.deviceKey = QStringLiteral("lasso image test");
+        const auto send = [&](PenPhase phase, QPointF point) {
+            sample.phase = phase;
+            sample.local = point;
+            canvas.onPen(sample);
+        };
+        const auto lasso = [&](QRectF region) {
+            send(PenPhase::Down, region.topLeft());
+            send(PenPhase::Move, region.topRight());
+            send(PenPhase::Move, region.bottomRight());
+            send(PenPhase::Move, region.bottomLeft());
+            send(PenPhase::Up, region.topLeft());
+        };
+        lasso({220, 230, 20, 20});
+        if (canvas.hasSelection())
+            return false;
+        lasso({246, 123, 34, 31});
+        if (canvas.selection_ != QSet<QUuid>{image.id})
+            return false;
+        const auto center = image.imageRect().center();
+        const auto moved = center + QPointF(48, 13);
+        send(PenPhase::Down, center);
+        send(PenPhase::Move, moved);
+        send(PenPhase::Up, moved);
+        if (canvas.page().objects.back().imageRect().center() != moved)
+            return false;
+        canvas.clearSelection();
+        canvas.setTool(Tool::RectangleSelection);
+        send(PenPhase::Down, moved - QPointF(9, 9));
+        send(PenPhase::Move, moved + QPointF(9, 9));
+        send(PenPhase::Up, moved + QPointF(9, 9));
+        return canvas.selection_ == QSet<QUuid>{image.id};
+    }
+
+    static bool whiteboardSwitchesToCursorOnMouseInPenMode(PenInput &pen)
+    {
+        BoardCanvas canvas(pen);
+        canvas.resize(640, 360);
+        canvas.show();
+        const auto moveMouse = [&canvas](const QPoint &position) {
+            QMouseEvent move(QEvent::MouseMove, position, canvas.mapToGlobal(position),
+                             Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&canvas, &move);
+        };
+        canvas.setTool(Tool::Rectangle);
+        canvas.setMode(InputMode::Pen);
+        if (canvas.selectedTool() != Tool::Cursor) {
+            qWarning("Entering whiteboard pen mode should activate the cursor until the pen arrives.");
+            return false;
+        }
+        PenSample sample;
+        sample.pointer = 31;
+        sample.local = {230, 140};
+        canvas.onPen(sample);
+        if (canvas.selectedTool() != Tool::Rectangle) {
+            qWarning("Pen hover should restore the whiteboard drawing tool.");
+            return false;
+        }
+        moveMouse(QPoint(500, 240));
+        if (canvas.selectedTool() != Tool::Cursor) {
+            qWarning("Mouse hover should activate the whiteboard cursor.");
+            return false;
+        }
+        canvas.setTool(Tool::Cursor);
+        canvas.onPen(sample);
+        if (canvas.selectedTool() != Tool::Cursor) {
+            qWarning("Manually choosing the whiteboard cursor should allow selection with the pen.");
+            return false;
+        }
+        canvas.setAutomaticBoardInput(true);
+        canvas.setAutomaticBoardInput(false);
+        canvas.onPen(sample);
+        if (canvas.selectedTool() != Tool::Cursor) {
+            qWarning("Disabled device switching should leave the selected tool active.");
+            return false;
+        }
+        canvas.setAutomaticBoardInput(true);
+        canvas.setMode(InputMode::Hand);
+        moveMouse(QPoint(90, 90));
+        return canvas.selectedTool() == Tool::Rectangle;
     }
 
     static bool desktopSideEraserClearsLaserWithoutErasingInk(PenInput &pen)
@@ -1104,6 +1393,10 @@ int main(int argc, char **argv)
     const bool viewRenderPassed = BoardEditingTest::pannedAndZoomedInkMatchesAFullRedraw(pen);
     const bool textPassed = BoardEditingTest::textCanBeEnteredEditedAndExported(pen);
     const bool textBoxPassed = BoardEditingTest::textBoxDragAndFormatting(pen);
+    const bool imagePassed = BoardEditingTest::insertedImagesRemainEditableAndExportable(pen);
+    const bool clipboardPassed = BoardEditingTest::clipboardContentPastesAsEditableObjects(pen);
+    const bool imageLassoPassed = BoardEditingTest::desktopLassoSelectsRotatedImages(pen);
+    const bool boardInputPassed = BoardEditingTest::whiteboardSwitchesToCursorOnMouseInPenMode(pen);
     if (!lassoPassed)
         qCritical("Lasso selection included the surrounding rectangle or failed to select the enclosed ink.");
     if (!eraserPassed)
@@ -1144,8 +1437,16 @@ int main(int argc, char **argv)
         qCritical("Text entry, editing, history, serialization, erasing or export failed.");
     if (!textBoxPassed)
         qCritical("Dragged text boxes or editable text formatting failed.");
+    if (!imagePassed)
+        qCritical("Inserted images did not retain their editability, layer order, eraser protection or export.");
+    if (!clipboardPassed)
+        qCritical("Pasting external clipboard content did not preserve editable text or transparent images.");
+    if (!imageLassoPassed)
+        qCritical("Annotation lasso did not select and move only the intersecting rotated image.");
+    if (!boardInputPassed)
+        qCritical("Whiteboard pen and mouse did not switch between the remembered tool and cursor.");
     return lassoPassed && eraserPassed && intermittentSidePassed && recordedEraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
         && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed && sideLassoPreviewPassed
         && laserFadePassed && laserSideErasePassed && selectionPointerPassed && mousePanPassed && viewRenderPassed
-        && textPassed && textBoxPassed ? 0 : 1;
+        && textPassed && textBoxPassed && imagePassed && clipboardPassed && imageLassoPassed && boardInputPassed ? 0 : 1;
 }

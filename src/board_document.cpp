@@ -2,8 +2,10 @@
 #include "ui_language.h"
 
 
+#include <QBuffer>
 #include <QFile>
 #include <QFontMetricsF>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -20,6 +22,7 @@ namespace canvasfabric {
 namespace {
 
 constexpr int FormatVersion = 1;
+constexpr int ImageFormatVersion = 2;
 constexpr qsizetype MaximumFileBytes = 64 * 1024 * 1024;
 constexpr int MaximumHistory = 100;
 constexpr qreal MaximumCoordinate = 10'000'000;
@@ -32,13 +35,15 @@ QString kindName(ObjectKind kind)
     case ObjectKind::Rectangle: return QStringLiteral("rectangle");
     case ObjectKind::Ellipse: return QStringLiteral("ellipse");
     case ObjectKind::Text: return QStringLiteral("text");
+    case ObjectKind::Image: return QStringLiteral("image");
     }
     return {};
 }
 
 std::optional<ObjectKind> parseKind(const QJsonValue &value)
 {
-    for (const auto kind : {ObjectKind::Stroke, ObjectKind::Line, ObjectKind::Rectangle, ObjectKind::Ellipse, ObjectKind::Text}) {
+    for (const auto kind : {ObjectKind::Stroke, ObjectKind::Line, ObjectKind::Rectangle, ObjectKind::Ellipse,
+                            ObjectKind::Text, ObjectKind::Image}) {
         if (value.toString() == kindName(kind))
             return kind;
     }
@@ -50,7 +55,31 @@ bool isNumberIn(const QJsonValue &value, qreal lower, qreal upper)
     return value.isDouble() && value.toDouble() >= lower && value.toDouble() <= upper;
 }
 
-QJsonArray writeObjects(const QList<BoardObject> &objects)
+qint64 pixelCount(QSize size)
+{
+    return size.isEmpty() ? 0 : qint64(size.width()) * size.height();
+}
+
+QImage readEmbeddedImage(const QJsonValue &value, qint64 &remainingPixels)
+{
+    auto decoded = QByteArray::fromBase64Encoding(value.toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    if (!decoded || decoded.decoded.isEmpty())
+        return {};
+    QBuffer stream(&decoded.decoded);
+    stream.open(QIODevice::ReadOnly);
+    QImageReader reader(&stream, "png");
+    const auto size = reader.size();
+    const qint64 count = pixelCount(size);
+    if (!count || count > remainingPixels || size.width() > MaximumBoardImageSide || size.height() > MaximumBoardImageSide)
+        return {};
+    auto image = reader.read();
+    if (image.size() != size)
+        return {};
+    remainingPixels -= count;
+    return image;
+}
+
+std::optional<QJsonArray> writeObjects(const QList<BoardObject> &objects, int &version)
 {
     QJsonArray output;
     for (const auto &object : objects) {
@@ -77,13 +106,22 @@ QJsonArray writeObjects(const QList<BoardObject> &objects)
             node.insert(QStringLiteral("bold"), object.textBold);
             node.insert(QStringLiteral("italic"), object.textItalic);
             node.insert(QStringLiteral("underline"), object.textUnderline);
+        } else if (object.kind == ObjectKind::Image) {
+            QByteArray encoded;
+            QBuffer stream(&encoded);
+            if (!stream.open(QIODevice::WriteOnly) || !object.image.save(&stream, "PNG"))
+                return std::nullopt;
+            node.insert(QStringLiteral("png"), QString::fromLatin1(encoded.toBase64()));
+            node.insert(QStringLiteral("rotation"), object.imageRotation);
+            version = ImageFormatVersion;
         }
         output.append(node);
     }
     return output;
 }
 
-std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUuid> &seen)
+std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUuid> &seen,
+                                             int version, qint64 &remainingPixels)
 {
     if (!value.isArray())
         return std::nullopt;
@@ -149,6 +187,16 @@ std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUui
             object.textBold = node.value(QStringLiteral("bold")).toBool();
             object.textItalic = node.value(QStringLiteral("italic")).toBool();
             object.textUnderline = node.value(QStringLiteral("underline")).toBool();
+        } else if (*kind == ObjectKind::Image) {
+            const QRectF area(object.points.front().position, object.points.back().position);
+            const auto angle = node.value(QStringLiteral("rotation"));
+            if (version < ImageFormatVersion || area.normalized().isEmpty()
+                || (!angle.isUndefined() && !isNumberIn(angle, -360, 360)))
+                return std::nullopt;
+            object.image = readEmbeddedImage(node.value(QStringLiteral("png")), remainingPixels);
+            if (object.image.isNull())
+                return std::nullopt;
+            object.imageRotation = angle.toDouble();
         }
         objects.append(std::move(object));
     }
@@ -374,8 +422,24 @@ QFont BoardObject::textFont(int pixelSize) const
     return font;
 }
 
+QRectF BoardObject::imageRect() const
+{
+    return points.size() == 2 ? QRectF(points.front().position, points.back().position).normalized() : QRectF{};
+}
+
 QPainterPath BoardObject::outline() const
 {
+    if (kind == ObjectKind::Image) {
+        const auto rect = imageRect();
+        QPainterPath path;
+        if (!rect.isEmpty()) {
+            path.addRect(rect);
+            const auto center = rect.center();
+            return QTransform::fromTranslate(center.x(), center.y()).rotate(imageRotation)
+                .translate(-center.x(), -center.y()).map(path);
+        }
+        return path;
+    }
     if (kind == ObjectKind::Text && !points.isEmpty()) {
         constexpr int referenceSize = 64;
         auto font = textFont(referenceSize);
@@ -411,7 +475,7 @@ QRectF BoardObject::approximateBounds() const
 {
     if (points.isEmpty())
         return {};
-    if (kind == ObjectKind::Text)
+    if (kind == ObjectKind::Text || kind == ObjectKind::Image)
         return outline().boundingRect();
     auto left = points.constFirst().position.x();
     auto right = left;
@@ -435,7 +499,7 @@ void BoardObject::transform(qreal scale, QPointF anchor, QPointF offset)
         textSize *= scale;
         if (!textBox.isEmpty())
             textBox *= scale;
-    } else {
+    } else if (kind != ObjectKind::Image) {
         brush.minimumWidth *= scale;
         brush.maximumWidth *= scale;
     }
@@ -472,6 +536,8 @@ BoardGeometryCache::Entry *BoardGeometryCache::entry(const BoardObject &object)
 
 QRectF BoardGeometryCache::bounds(const BoardObject &object)
 {
+    if (object.kind == ObjectKind::Image)
+        return object.approximateBounds();
     if (auto *cached = entry(object))
         return cached->bounds;
     return object.approximateBounds();
@@ -479,6 +545,8 @@ QRectF BoardGeometryCache::bounds(const BoardObject &object)
 
 QPainterPath BoardGeometryCache::outline(const BoardObject &object)
 {
+    if (object.kind == ObjectKind::Image)
+        return object.outline();
     if (auto *cached = entry(object)) {
         if (!cached->outline)
             cached->outline = object.outline();
@@ -543,7 +611,51 @@ bool BoardHistory::redo()
 void paintObjects(QPainter &painter, const QList<BoardObject> &objects)
 {
     for (const auto &object : objects)
-        painter.fillPath(object.outline(), object.color);
+        paintObject(painter, object);
+}
+
+void paintObject(QPainter &painter, const BoardObject &object, BoardGeometryCache *geometry)
+{
+    if (object.kind != ObjectKind::Image) {
+        painter.fillPath(geometry ? geometry->outline(object) : object.outline(), object.color);
+        return;
+    }
+    const auto rect = object.imageRect();
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.translate(rect.center());
+    painter.rotate(object.imageRotation);
+    painter.translate(-rect.center());
+    painter.drawImage(rect, object.image);
+    painter.restore();
+}
+
+qint64 boardImagePixels(const QList<BoardObject> &objects)
+{
+    qint64 total = 0;
+    for (const auto &object : objects) {
+        if (object.kind == ObjectKind::Image)
+            total += pixelCount(object.image.size());
+    }
+    return total;
+}
+
+QImage readBoardImage(const QString &fileName, QString &error)
+{
+    QImageReader reader(fileName);
+    const auto format = reader.format();
+    if (format != "png" && format != "jpeg" && format != "bmp" && format != "gif") {
+        error = uiText("请选择 PNG、JPG、BMP 或 GIF 图片。");
+        return {};
+    }
+    reader.setAutoTransform(true);
+    const auto size = reader.size();
+    if (size.width() > MaximumBoardImageSide || size.height() > MaximumBoardImageSide)
+        reader.setScaledSize(size.scaled(MaximumBoardImageSide, MaximumBoardImageSide, Qt::KeepAspectRatio)
+                                 .expandedTo(QSize(1, 1)));
+    auto image = reader.read();
+    error = image.isNull() ? reader.errorString() : QString{};
+    return image;
 }
 
 QRectF objectBounds(const QList<BoardObject> &objects)
@@ -569,6 +681,8 @@ bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal r
     for (qsizetype index = objects.size(); index > 0;) {
         --index;
         const auto &object = std::as_const(objects).at(index);
+        if (object.kind == ObjectKind::Image)
+            continue;
         const auto objectBounds = geometry ? geometry->bounds(object) : object.approximateBounds();
         if (!bounds.intersects(objectBounds))
             continue;
@@ -636,7 +750,7 @@ bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qre
     result.reserve(objects.size());
     for (const auto &object : std::as_const(objects)) {
         const auto bounds = geometry ? geometry->bounds(object) : object.approximateBounds();
-        if (!bounds.intersects(totalBounds)) {
+        if (object.kind == ObjectKind::Image || !bounds.intersects(totalBounds)) {
             result.append(object);
             continue;
         }
@@ -664,17 +778,29 @@ bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qre
 bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error)
 {
     QJsonArray pages;
+    int version = FormatVersion;
+    qint64 remainingPixels = MaximumBoardImagePixels;
     for (const auto &page : document.pages) {
+        remainingPixels -= boardImagePixels(page.objects);
+        if (remainingPixels < 0) {
+            error = uiText("工程中的图片已达到容量上限。");
+            return false;
+        }
+        const auto objects = writeObjects(page.objects, version);
+        if (!objects) {
+            error = uiText("无法保存工程中的图片。");
+            return false;
+        }
         pages.append(QJsonObject{
             {QStringLiteral("id"), page.id.toString(QUuid::WithoutBraces)},
             {QStringLiteral("size"), QJsonArray{page.size.width(), page.size.height()}},
             {QStringLiteral("background"), page.background.name(QColor::HexArgb)},
-            {QStringLiteral("objects"), writeObjects(page.objects)}
+            {QStringLiteral("objects"), *objects}
         });
     }
     const auto contents = QJsonDocument(QJsonObject{
         {QStringLiteral("format"), QStringLiteral("CanvasFabric")},
-        {QStringLiteral("version"), FormatVersion},
+        {QStringLiteral("version"), version},
         {QStringLiteral("pages"), pages}
     }).toJson(QJsonDocument::Compact);
     if (contents.size() > MaximumFileBytes) {
@@ -707,7 +833,8 @@ std::optional<BoardDocument> openBoard(const QString &fileName, QString &error)
         error = uiText("无法读取 CanvasFabric 工程。");
         return std::nullopt;
     }
-    if (root.value(QStringLiteral("version")) != FormatVersion) {
+    const auto version = root.value(QStringLiteral("version"));
+    if (version != FormatVersion && version != ImageFormatVersion) {
         error = uiText("此版本无法打开该工程格式。");
         return std::nullopt;
     }
@@ -718,6 +845,7 @@ std::optional<BoardDocument> openBoard(const QString &fileName, QString &error)
     BoardDocument document;
     document.pages.clear();
     QSet<QUuid> seen;
+    qint64 remainingPixels = MaximumBoardImagePixels;
     for (const auto &value : nodes) {
         const auto node = value.toObject();
         const QUuid id(node.value(QStringLiteral("id")).toString());
@@ -727,7 +855,7 @@ std::optional<BoardDocument> openBoard(const QString &fileName, QString &error)
             || !isNumberIn(size.at(0), 1, MaximumCoordinate) || !isNumberIn(size.at(1), 1, MaximumCoordinate))
             return std::nullopt;
         seen.insert(id);
-        auto objects = readObjects(node.value(QStringLiteral("objects")), seen);
+        auto objects = readObjects(node.value(QStringLiteral("objects")), seen, version.toInt(), remainingPixels);
         if (!objects)
             return std::nullopt;
         document.pages.append({id, QSizeF(size.at(0).toDouble(), size.at(1).toDouble()), background, std::move(*objects)});
@@ -738,9 +866,13 @@ std::optional<BoardDocument> openBoard(const QString &fileName, QString &error)
 
 QByteArray encodeClipboard(const QList<BoardObject> &objects)
 {
+    int version = FormatVersion;
+    const auto encoded = writeObjects(objects, version);
+    if (!encoded)
+        return {};
     return QJsonDocument(QJsonObject{
-        {QStringLiteral("version"), FormatVersion},
-        {QStringLiteral("objects"), writeObjects(objects)}
+        {QStringLiteral("version"), version},
+        {QStringLiteral("objects"), *encoded}
     }).toJson(QJsonDocument::Compact);
 }
 
@@ -749,10 +881,12 @@ std::optional<QList<BoardObject>> decodeClipboard(const QByteArray &contents)
     if (contents.size() > MaximumFileBytes)
         return std::nullopt;
     const auto root = QJsonDocument::fromJson(contents).object();
-    if (root.value(QStringLiteral("version")) != FormatVersion)
+    const auto version = root.value(QStringLiteral("version"));
+    if (version != FormatVersion && version != ImageFormatVersion)
         return std::nullopt;
     QSet<QUuid> seen;
-    return readObjects(root.value(QStringLiteral("objects")), seen);
+    qint64 remainingPixels = MaximumBoardImagePixels;
+    return readObjects(root.value(QStringLiteral("objects")), seen, version.toInt(), remainingPixels);
 }
 
 } // namespace canvasfabric

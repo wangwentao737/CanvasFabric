@@ -41,6 +41,7 @@
 #include <QStylePainter>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QVBoxLayout>
 #include <QWidgetAction>
 #include <QWindow>
@@ -58,6 +59,8 @@ namespace canvasfabric {
 namespace {
 
 constexpr int RestoreCursorHotkey = 11;
+constexpr int CopyAnnotationHotkey = 12;
+constexpr int PasteAnnotationHotkey = 13;
 constexpr int ToolMenuRadius = 16;
 constexpr int MenuGap = 8;
 constexpr int ShelfBottomInset = 18;
@@ -120,11 +123,11 @@ const QString ToolOptionsStyle = QStringLiteral(
     "QFrame#optionPanel QSlider::handle:horizontal { background: #277e68; border: 1px solid white; "
         "border-radius: 7px; width: 14px; margin: -5px 0; }");
 
-enum class ToolGroup { Draw, Erase, Select, Standalone };
+enum class ToolGroup { Draw, Insert, Erase, Select, Standalone };
 enum class ShelfSymbol {
     Board, Screen, Hand, Pen, Laser, Cursor, Eraser, PointEraser, Selection, Lasso, Line, Rectangle, Ellipse, Text,
     Undo, Redo, File, Folder, Save, SaveAs, Screenshot, Export, Trash, Clear, Settings, Exit,
-    Width, Palette, Switch, Pressure, Fit, Previous, Next, Add
+    Width, Palette, Switch, Pressure, Fit, Previous, Next, Add, Insert, Image, Paste
 };
 
 QIcon shelfIcon(ShelfSymbol symbol)
@@ -327,6 +330,21 @@ QIcon shelfIcon(ShelfSymbol symbol)
             line({{5, 12}, {19, 12}});
             line({{12, 5}, {12, 19}});
             break;
+        case ShelfSymbol::Insert:
+            painter.drawRoundedRect(QRectF(3.5, 3.5, 17, 17), 3.5, 3.5);
+            line({{8, 12}, {16, 12}});
+            line({{12, 8}, {12, 16}});
+            break;
+        case ShelfSymbol::Paste:
+            painter.drawRoundedRect(QRectF(5, 5, 14, 16), 2, 2);
+            painter.drawRoundedRect(QRectF(8, 3, 8, 4.5), 1.5, 1.5);
+            line({{9, 15}, {15, 15}});
+            break;
+        case ShelfSymbol::Image:
+            painter.drawRoundedRect(QRectF(3, 4, 18, 16), 2.5, 2.5);
+            painter.drawEllipse(QPointF(15.5, 8.5), 1.5, 1.5);
+            line({{4.5, 16}, {9, 11}, {13, 15}, {16, 12.5}, {19.5, 16}});
+            break;
         }
         painter.end();
         icon.addPixmap(image);
@@ -356,16 +374,16 @@ ToolGroup toolGroup(Tool tool)
 {
     switch (tool) {
     case Tool::Pen:
-    case Tool::Laser:
+    case Tool::Laser: return ToolGroup::Draw;
     case Tool::Line:
     case Tool::Rectangle:
-    case Tool::Ellipse: return ToolGroup::Draw;
+    case Tool::Ellipse:
+    case Tool::Text: return ToolGroup::Insert;
     case Tool::WholeEraser:
     case Tool::PointEraser: return ToolGroup::Erase;
     case Tool::RectangleSelection:
     case Tool::Lasso: return ToolGroup::Select;
-    case Tool::Cursor:
-    case Tool::Text: return ToolGroup::Standalone;
+    case Tool::Cursor: return ToolGroup::Standalone;
     }
     return ToolGroup::Standalone;
 }
@@ -1246,7 +1264,7 @@ public:
         return control || onHandle;
     }
 
-    std::function<void()> restoreCursor;
+    std::function<bool(WPARAM)> handleHotkey;
     std::function<void()> closeShelf;
     std::function<void(QPoint)> moveShelf;
     std::function<void(const PenSample &)> nativePenSample;
@@ -1317,9 +1335,7 @@ protected:
             else if ((msg.message == WM_MOUSEMOVE || msg.message == WM_LBUTTONDOWN || msg.message == WM_RBUTTONDOWN)
                      && nativeMouseActivity)
                 nativeMouseActivity();
-            if (msg.message == WM_HOTKEY && msg.wParam == RestoreCursorHotkey) {
-                if (restoreCursor)
-                    restoreCursor();
+            if (msg.message == WM_HOTKEY && handleHotkey && handleHotkey(msg.wParam)) {
                 if (result)
                     *result = 0;
                 return true;
@@ -1455,11 +1471,13 @@ QPoint clampShelf(QPoint point, QSize size, QRect bounds)
 struct Shelf {
     FloatingShelf *frame = nullptr;
     QBoxLayout *layout = nullptr;
+    QBoxLayout *tools = nullptr;
+    QHBoxLayout *inputRow = nullptr;
     QHBoxLayout *drawing = nullptr;
     QHBoxLayout *actions = nullptr;
     QToolButton *mode = nullptr;
     QToolButton *draw = nullptr;
-    QToolButton *text = nullptr;
+    QToolButton *insert = nullptr;
     QToolButton *cursor = nullptr;
     QToolButton *erase = nullptr;
     QToolButton *select = nullptr;
@@ -1543,11 +1561,7 @@ public:
             shelf->rawInput = [this](HRAWINPUT value) { desktopPenSwitch_.receiveRawInput(value); };
             shelf->removedInputDevice = [this](HANDLE value) { desktopPenSwitch_.forgetDevice(value); };
         }
-        floating_->restoreCursor = [this] {
-            if (desktopMode_ == InputMode::Pen)
-                autoDesktopInput_ = false;
-            chooseTool(Tool::Cursor);
-        };
+        floating_->handleHotkey = [this](WPARAM id) { return handleDesktopHotkey(id); };
         floating_->closeShelf = [this] { showBoard(); };
         floating_->moveShelf = [this](QPoint point) {
             if (auto *screen = selectedScreen()) {
@@ -1715,16 +1729,22 @@ private:
         frame->setStyleSheet(ShelfStyle);
         auto *layout = new QBoxLayout(QBoxLayout::LeftToRight, frame);
         layout->setContentsMargins(desktop ? QMargins(3, 4, 3, 4) : QMargins(10, 8, 10, 12));
+        auto *tools = new QBoxLayout(QBoxLayout::LeftToRight);
+        auto *inputRow = new QHBoxLayout;
         auto *drawing = new QHBoxLayout;
         auto *actions = new QHBoxLayout;
-        for (auto *row : std::array<QBoxLayout *, 3>{layout, drawing, actions}) {
+        for (auto *row : std::array<QBoxLayout *, 5>{layout, tools, inputRow, drawing, actions}) {
             row->setSpacing(4);
             row->setAlignment(Qt::AlignLeft | Qt::AlignTop);
         }
         layout->setSpacing(7);
-        layout->addLayout(drawing);
+        tools->addLayout(inputRow);
+        tools->addLayout(drawing);
+        layout->addLayout(tools);
         layout->addLayout(actions);
         shelf.layout = layout;
+        shelf.tools = tools;
+        shelf.inputRow = inputRow;
         shelf.drawing = drawing;
         shelf.actions = actions;
         const auto metrics = frame->fontMetrics();
@@ -1739,7 +1759,7 @@ private:
         grip->setAttribute(Qt::WA_TransparentForMouseEvents);
         frame->setDragHandle(grip);
         frame->setAccessibleName(uiText("单击收起或展开，按住拖动工具栏"));
-        drawing->addWidget(grip, 0, Qt::AlignVCenter);
+        inputRow->addWidget(grip, 0, Qt::AlignVCenter);
         const auto addButton = [frame, metrics, tileHeight](QHBoxLayout *row, const QString &label, ShelfSymbol symbol, int width) {
             auto *item = new QToolButton(frame);
             item->setText(label);
@@ -1791,10 +1811,10 @@ private:
             button->setPopupMode(QToolButton::InstantPopup);
             return menu;
         };
-        auto *scene = drawingButton(desktop ? uiText("返回白板") : uiText("屏幕批注"),
-                                    desktop ? ShelfSymbol::Board : ShelfSymbol::Screen);
+        auto *scene = addButton(inputRow, desktop ? uiText("返回白板") : uiText("屏幕批注"),
+                                desktop ? ShelfSymbol::Board : ShelfSymbol::Screen, toolWidth);
         connect(scene, &QToolButton::clicked, this, [this, desktop] { desktop ? showBoard() : showDesktop(); });
-        shelf.mode = drawingButton(uiText("手模式 ▾"), ShelfSymbol::Hand);
+        shelf.mode = addButton(inputRow, uiText("手模式 ▾"), ShelfSymbol::Hand, toolWidth);
         auto *modes = instantMenu(shelf.mode);
         auto *handMode = modes->addAction(shelfIcon(ShelfSymbol::Hand), uiText("手模式"),
                                           this, [this] { chooseMode(InputMode::Hand); });
@@ -1808,28 +1828,39 @@ private:
         connect(modes, &QMenu::aboutToShow, this, [this, desktop, handMode, penMode] {
             (InputMode::Hand == (desktop ? desktopMode_ : boardMode_) ? handMode : penMode)->setChecked(true);
         });
-        if (desktop) {
-            modes->addSeparator();
-            shelf.automatic = modes->addAction(shelfIcon(ShelfSymbol::Switch), uiText("按设备自动切换"));
-            shelf.automatic->setCheckable(true);
-            connect(shelf.automatic, &QAction::triggered, this, [this](bool checked) {
+        modes->addSeparator();
+        shelf.automatic = modes->addAction(shelfIcon(ShelfSymbol::Switch), uiText("按设备自动切换"));
+        shelf.automatic->setCheckable(true);
+        connect(shelf.automatic, &QAction::triggered, this, [this, desktop](bool checked) {
+            if (desktop) {
                 autoDesktopInput_ = checked;
                 if (desktop_)
                     updateDesktopCapture();
-                updateControls();
-            });
-        }
-        const auto toolMenu = [&](QToolButton *button, ToolGroup group, std::initializer_list<Tool> tools) {
-            auto *menu = createMenu(button);
-            button->setCheckable(true);
-            auto *variants = new QActionGroup(menu);
-            for (const auto tool : tools) {
-                auto *action = menu->addAction(shelfIcon(toolSymbol(tool)), toolName(tool),
+            } else {
+                autoBoardInput_ = checked;
+                board_->setAutomaticBoardInput(checked);
+            }
+            updateControls();
+        });
+        const auto addChoices = [this](ShelfMenu &menu, std::initializer_list<Tool> choices) {
+            auto *variants = new QActionGroup(&menu);
+            for (const auto tool : choices) {
+                auto *action = menu.addAction(shelfIcon(toolSymbol(tool)), toolName(tool),
                                                this, [this, tool] { chooseTool(tool); });
                 action->setCheckable(true);
                 action->setData(static_cast<int>(tool));
                 variants->addAction(action);
             }
+            connect(&menu, &QMenu::aboutToShow, this, [this, variants] {
+                const auto selected = static_cast<int>(canvas().selectedTool());
+                for (auto *action : variants->actions())
+                    action->setChecked(action->data().toInt() == selected);
+            });
+        };
+        const auto toolMenu = [&](QToolButton *button, ToolGroup group, std::initializer_list<Tool> choices) {
+            auto *menu = createMenu(button);
+            button->setCheckable(true);
+            addChoices(*menu, choices);
             connect(button, &QToolButton::clicked, this, [this, button, menu, group] {
                 if (toolGroup(canvas().selectedTool()) != group) {
                     chooseTool(rememberedTool(group));
@@ -1838,28 +1869,30 @@ private:
                 button->setChecked(true);
                 openToolOptions(*button, *menu);
             });
-            connect(menu, &QMenu::aboutToShow, this, [this, variants] {
-                const auto selected = static_cast<int>(canvas().selectedTool());
-                for (auto *action : variants->actions())
-                    action->setChecked(action->data().toInt() == selected);
-            });
             return menu;
         };
-        if (desktop) {
-            shelf.cursor = drawingButton(uiText("光标"), ShelfSymbol::Cursor);
-            shelf.cursor->setToolTip(uiText("操作原窗口（Ctrl+Alt+Shift+F9 恢复光标）"));
-            shelf.cursor->setCheckable(true);
-            connect(shelf.cursor, &QToolButton::clicked, this, [this] { chooseTool(Tool::Cursor); });
-        }
-        addShelfDivider(*drawing, frame, 28);
+        shelf.cursor = addButton(inputRow, uiText("光标"), ShelfSymbol::Cursor, toolWidth);
+        shelf.cursor->setToolTip(desktop ? uiText("操作原窗口（Ctrl+Alt+Shift+F9 恢复光标）")
+                                        : uiText("选择、移动或编辑画布内容"));
+        shelf.cursor->setCheckable(true);
+        connect(shelf.cursor, &QToolButton::clicked, this, [this] { chooseTool(Tool::Cursor); });
+        addShelfDivider(*inputRow, frame, 28);
         shelf.draw = drawingButton(uiText("画笔 ▾"), ShelfSymbol::Pen);
-        auto *draw = toolMenu(shelf.draw, ToolGroup::Draw, {Tool::Pen, Tool::Line, Tool::Rectangle, Tool::Ellipse, Tool::Laser});
+        auto *draw = toolMenu(shelf.draw, ToolGroup::Draw, {Tool::Pen, Tool::Laser});
         draw->addSeparator();
         auto *brushWidthAction = addWidthPanel(*draw, false);
-        shelf.text = drawingButton(toolName(Tool::Text), toolSymbol(Tool::Text));
-        shelf.text->setCheckable(true);
-        shelf.text->setToolTip(uiText("拖动创建文本框，单击插入或编辑文本"));
-        connect(shelf.text, &QToolButton::clicked, this, [this] { chooseTool(Tool::Text); });
+        shelf.insert = drawingButton(uiText("插入 ▾"), ShelfSymbol::Insert);
+        shelf.insert->setCheckable(true);
+        auto *insert = instantMenu(shelf.insert);
+        addChoices(*insert, {Tool::Text, Tool::Line, Tool::Rectangle, Tool::Ellipse});
+        insert->addSeparator();
+        insert->addAction(shelfIcon(ShelfSymbol::Image), uiText("图片…"), this, [this] {
+            QTimer::singleShot(0, this, [this] { insertImage(); });
+        });
+        auto *paste = insert->addAction(shelfIcon(ShelfSymbol::Paste), uiText("粘贴"), this, [this] {
+            pasteIntoCanvas();
+        });
+        connect(insert, &QMenu::aboutToShow, this, [this, paste] { paste->setEnabled(canvas().canPaste()); });
         shelf.erase = drawingButton(uiText("橡皮 ▾"), ShelfSymbol::Eraser);
         auto *erase = toolMenu(shelf.erase, ToolGroup::Erase, {Tool::WholeEraser, Tool::PointEraser});
         erase->addSeparator();
@@ -1993,13 +2026,12 @@ private:
             shelf.mode->setText(modeLabel);
             shelf.mode->setIcon(shelfIcon(hand ? ShelfSymbol::Hand : ShelfSymbol::Pen));
         }
-        if (onDesktop_) {
-            shelf.cursor->setChecked(desktopTool_ == Tool::Cursor);
-            shelf.automatic->setEnabled(desktopMode_ == InputMode::Pen);
-            shelf.automatic->setChecked(autoDesktopInput_ && desktopMode_ == InputMode::Pen);
-        }
+        const auto mode = onDesktop_ ? desktopMode_ : boardMode_;
+        shelf.automatic->setEnabled(mode == InputMode::Pen);
+        shelf.automatic->setChecked(mode == InputMode::Pen && (onDesktop_ ? autoDesktopInput_ : autoBoardInput_));
         const auto selected = canvas().selectedTool();
-        shelf.text->setChecked(selected == Tool::Text);
+        shelf.cursor->setChecked(selected == Tool::Cursor);
+        shelf.insert->setChecked(toolGroup(selected) == ToolGroup::Insert);
         const auto updateToolButton = [this, selected](QToolButton *button, ToolGroup group) {
             const bool active = toolGroup(selected) == group;
             button->setChecked(active);
@@ -2101,9 +2133,11 @@ private:
 
     static void sizeShelf(const Shelf &shelf, int availableWidth)
     {
-        const int totalWidth = shelf.drawing->sizeHint().width() + shelf.actions->sizeHint().width() + shelf.layout->spacing();
         const auto margins = shelf.layout->contentsMargins();
         const int rowWidth = availableWidth - margins.left() - margins.right();
+        const int toolsWidth = shelf.inputRow->sizeHint().width() + shelf.drawing->sizeHint().width() + shelf.tools->spacing();
+        const int totalWidth = toolsWidth + shelf.actions->sizeHint().width() + shelf.layout->spacing();
+        shelf.tools->setDirection(toolsWidth <= rowWidth ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
         shelf.layout->setDirection(totalWidth <= rowWidth ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
         shelf.layout->activate();
         shelf.frame->resize(shelf.layout->sizeHint());
@@ -2129,6 +2163,7 @@ private:
     {
         switch (group) {
         case ToolGroup::Draw: return drawingTool_;
+        case ToolGroup::Insert: return Tool::Text;
         case ToolGroup::Erase: return eraserTool_;
         case ToolGroup::Select: return selectionTool_;
         case ToolGroup::Standalone: return Tool::Cursor;
@@ -2140,6 +2175,7 @@ private:
     {
         switch (toolGroup(tool)) {
         case ToolGroup::Draw: drawingTool_ = tool; break;
+        case ToolGroup::Insert: break;
         case ToolGroup::Erase: eraserTool_ = tool; break;
         case ToolGroup::Select: selectionTool_ = tool; break;
         case ToolGroup::Standalone: break;
@@ -2436,6 +2472,39 @@ private:
         board_->setFocus();
     }
 
+    void insertImage()
+    {
+        const auto previous = canvas().selectedTool();
+        if (onDesktop_)
+            chooseTool(Tool::Cursor);
+        auto restore = qScopeGuard([this, previous] {
+            if (onDesktop_)
+                chooseTool(previous);
+        });
+        const auto path = chooseCanvasFile(activeWindow(), uiText("插入图片"), {},
+            uiText("图片 (*.png *.jpg *.jpeg *.bmp *.gif)"), QFileDialog::AcceptOpen);
+        if (path.isEmpty())
+            return;
+        QString error;
+        auto image = readBoardImage(path, error);
+        if (image.isNull()) {
+            QMessageBox::warning(activeWindow(), uiText("无法插入图片"), error);
+            return;
+        }
+        if (!canvas().insertImage(std::move(image))) {
+            QMessageBox::warning(activeWindow(), uiText("无法插入图片"), uiText("工程中的图片已达到容量上限。"));
+            return;
+        }
+        restore.dismiss();
+        chooseTool(onDesktop_ ? selectionTool_ : Tool::Cursor);
+    }
+
+    void pasteIntoCanvas(std::optional<QPointF> target = {})
+    {
+        if (canvas().pasteSelection(target) && onDesktop_)
+            chooseTool(selectionTool_);
+    }
+
     QScreen *selectedScreen() const
     {
         for (auto *screen : QGuiApplication::screens()) {
@@ -2496,6 +2565,8 @@ private:
 
     void showDesktop()
     {
+        if (onDesktop_)
+            return;
         auto *screen = windowHandle() ? windowHandle()->screen() : QGuiApplication::primaryScreen();
         if (screen)
             desktopScreenName_ = screen->name();
@@ -2506,8 +2577,10 @@ private:
         boardShelf_.frame->hide();
         hide();
         selectScreen();
-        if (onDesktop_)
+        if (onDesktop_) {
             floating_->show();
+            setAnnotationClipboardHotkeys(true);
+        }
         updateControls();
     }
 
@@ -2595,10 +2668,54 @@ private:
         }
     }
 
+    bool handleDesktopHotkey(WPARAM id)
+    {
+        if (!onDesktop_ || !desktop_)
+            return false;
+        if (id == RestoreCursorHotkey) {
+            if (desktopMode_ == InputMode::Pen)
+                autoDesktopInput_ = false;
+            chooseTool(Tool::Cursor);
+            return true;
+        }
+        if (id != CopyAnnotationHotkey && id != PasteAnnotationHotkey)
+            return false;
+        if (QApplication::activeModalWidget() || QApplication::activePopupWidget())
+            return true;
+        if (id == CopyAnnotationHotkey)
+            desktop_->saveSelection();
+        else
+            pasteIntoCanvas(desktop_->rect().center());
+        return true;
+    }
+
+    void setAnnotationClipboardHotkeys(bool enabled)
+    {
+        const auto handle = reinterpret_cast<HWND>(floating_->winId());
+        if (!enabled) {
+            UnregisterHotKey(handle, CopyAnnotationHotkey);
+            UnregisterHotKey(handle, PasteAnnotationHotkey);
+            return;
+        }
+        const UINT modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+        QStringList unavailable;
+        if (!RegisterHotKey(handle, CopyAnnotationHotkey, modifiers, 'C'))
+            unavailable.append(QStringLiteral("Ctrl+Alt+C"));
+        if (!RegisterHotKey(handle, PasteAnnotationHotkey, modifiers, 'V'))
+            unavailable.append(QStringLiteral("Ctrl+Alt+V"));
+        if (!unavailable.isEmpty()) {
+            QToolTip::showText(floating_->mapToGlobal(floating_->rect().topLeft()),
+                uiText("无法启用快捷键 %1，可使用菜单或选区工具栏。").arg(unavailable.join(QStringLiteral(" / "))),
+                floating_.get());
+        }
+    }
+
     void releaseDesktop()
     {
         desktopPenSwitch_.stop();
         releaseHotkey();
+        if (onDesktop_)
+            setAnnotationClipboardHotkeys(false);
         if (desktop_) {
             desktop_->setDesktopCapture(false);
             desktop_->hide();
@@ -2676,6 +2793,7 @@ private:
     Tool eraserTool_ = Tool::PointEraser;
     Tool selectionTool_ = Tool::Lasso;
     bool onDesktop_ = false;
+    bool autoBoardInput_ = true;
     bool autoDesktopInput_ = true;
     bool escapeRegistered_ = false;
     int brushWidth_ = 7;

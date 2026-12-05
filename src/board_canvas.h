@@ -66,6 +66,7 @@ public:
     void setDocument(BoardDocument document);
     void markSaved();
     void setMode(InputMode mode);
+    void setAutomaticBoardInput(bool enabled);
     void setTool(Tool tool);
     void setBrushWidth(qreal uiWidth);
     void setPressureCurve(qreal exponent);
@@ -82,7 +83,9 @@ public:
     void redo();
     void resetView();
     void saveSelection();
-    void pasteSelection(std::optional<QPointF> target = {});
+    bool canPaste() const;
+    bool pasteSelection(std::optional<QPointF> target = {});
+    bool insertImage(QImage image, std::optional<QPointF> target = {});
     void deleteSelection();
     void setSelectionColor(const QColor &color);
     void resetPenState();
@@ -102,6 +105,7 @@ protected:
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
@@ -112,7 +116,7 @@ private:
     friend class BoardEditingTest;
 
     enum class Source { None, Mouse, Touch, Pen };
-    enum class Action { None, Draw, Erase, Select, Move, Scale, Laser, Text };
+    enum class Action { None, Draw, Erase, Select, Move, Scale, Rotate, Laser, Text };
 
     struct TextEdit {
         BoardObject object;
@@ -149,6 +153,7 @@ private:
         QPointF move;
         QPointF anchor;
         qreal scale = 1;
+        qreal rotation = 0;
         BoardObject drawing;
         QList<QPainterPath> strokeChunks;
         QRectF strokeBounds;
@@ -184,6 +189,8 @@ private:
     };
 
     void onPen(const PenSample &sample, bool fromToolbar = false);
+    void activateTool(Tool tool);
+    void useBoardMouse(QPointF position);
     void processPen(const PenSample &sample, bool fromToolbar);
     void resolveSideRelease(bool stillHeld);
     PenPhase eraserPhase(const PenSample &sample, Tool tool, bool eraserPressed, bool sideEraser);
@@ -198,7 +205,7 @@ private:
     void cancel();
     void clearSelection();
     QRectF textDragRect(const Gesture &gesture) const;
-    void openTextEditor(QPointF position, QRectF region = {});
+    void openTextEditor(QPointF position, QRectF region = {}, QUuid existing = {});
     QWidget *textEditorPanelAt(QPointF local) const;
     void positionTextEditor();
     bool handleTextEditorPen(const PenSample &sample);
@@ -207,6 +214,10 @@ private:
     void clearLaserStrokes();
     QRect laserPaintBounds(QRectF modelBounds) const;
     void select(const Gesture &gesture);
+    const BoardObject *objectAt(QPointF position);
+    const BoardObject *singleSelectedObject() const;
+    void reorderSelection(bool front);
+    qint64 availableImagePixels() const;
     void commit(BoardDocument document, bool keepInkLayer = false, const QRegion &dirty = {});
     void afterRevision(const QUuid &visiblePage, int fallback);
     QRectF erase(QPointF from, QPointF to);
@@ -231,6 +242,11 @@ private:
     int pageIndex_ = 0;
     InputMode mode_ = InputMode::Hand;
     Tool tool_ = Tool::Pen;
+    Tool boardPenTool_ = Tool::Pen;
+    bool automaticBoardInput_ = true;
+    bool boardCursorSelected_ = false;
+    std::optional<QPointF> lastBoardPenPosition_;
+    quint32 lastBoardPenTime_ = 0;
     Tool sideSelectionShape_ = Tool::Lasso;
     Brush brush_;
     QColor color_ = QColor(35, 48, 62);
@@ -273,6 +289,10 @@ private:
     QSet<QUuid> selection_;
     QPainterPath selectionPath_;
     QWidget *selectionBar_ = nullptr;
+    QPushButton *selectionColor_ = nullptr;
+    QPushButton *selectionEditText_ = nullptr;
+    QPushButton *selectionRaise_ = nullptr;
+    QPushButton *selectionLower_ = nullptr;
     QLabel *selectionPenPoint_ = nullptr;
     QPointer<QPushButton> hoveredSelectionButton_;
 };

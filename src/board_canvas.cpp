@@ -14,6 +14,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
+#include <QImageReader>
 #include <QInputMethod>
 #include <QIntValidator>
 #include <QKeyEvent>
@@ -47,6 +48,8 @@ namespace canvasfabric {
 namespace {
 
 constexpr auto ClipboardFormat = "application/x-canvasfabric-objects";
+const QStringList ClipboardImageFormats{QStringLiteral("image/png"), QStringLiteral("image/jpeg"),
+                                        QStringLiteral("image/bmp"), QStringLiteral("image/gif")};
 constexpr qreal RawSideEraserPressPressure = 2.0 / 8191;
 constexpr qreal RawSideEraserReleasePressure = 1.0 / 8191;
 constexpr qreal SideEraserPressPressure = 1.0 / 1024;
@@ -61,7 +64,34 @@ constexpr qreal LaserMoveThreshold = 1;
 const QColor DefaultInk(35, 48, 62);
 const QColor LightInk(249, 250, 251);
 
-enum class SelectionCommand { Copy, Paste, Delete, Color };
+QImage clipboardImage(const QMimeData &mime)
+{
+    if (mime.hasImage()) {
+        const auto data = mime.imageData();
+        if (auto image = qvariant_cast<QImage>(data); !image.isNull())
+            return image;
+        if (auto pixmap = qvariant_cast<QPixmap>(data); !pixmap.isNull())
+            return pixmap.toImage();
+    }
+    for (const auto &format : ClipboardImageFormats) {
+        if (!mime.hasFormat(format))
+            continue;
+        auto data = mime.data(format);
+        QBuffer stream(&data);
+        if (!stream.open(QIODevice::ReadOnly))
+            continue;
+        QImageReader reader(&stream, format.mid(6).toLatin1());
+        const auto size = reader.size();
+        if (size.width() > MaximumBoardImageSide || size.height() > MaximumBoardImageSide)
+            reader.setScaledSize(size.scaled(MaximumBoardImageSide, MaximumBoardImageSide, Qt::KeepAspectRatio)
+                                     .expandedTo(QSize(1, 1)));
+        if (auto image = reader.read(); !image.isNull())
+            return image;
+    }
+    return {};
+}
+
+enum class SelectionCommand { Copy, Paste, Delete, Color, Text, Raise, Lower };
 
 QIcon selectionCommandIcon(SelectionCommand command)
 {
@@ -104,6 +134,21 @@ QIcon selectionCommandIcon(SelectionCommand command)
             painter.drawArc(QRectF(6.1, 8.5, 6, 5), 184 * 16, 75 * 16);
             break;
         }
+        case SelectionCommand::Text:
+            line({{3, 6}, {3, 3}, {15, 3}, {15, 6}});
+            line({{9, 3}, {9, 15}});
+            line({{6, 15}, {12, 15}});
+            break;
+        case SelectionCommand::Raise:
+            line({{4, 3}, {14, 3}});
+            line({{9, 15}, {9, 6}, {5, 10}});
+            line({{9, 6}, {13, 10}});
+            break;
+        case SelectionCommand::Lower:
+            line({{4, 15}, {14, 15}});
+            line({{9, 3}, {9, 12}, {5, 8}});
+            line({{9, 12}, {13, 8}});
+            break;
         }
         painter.end();
         result.addPixmap(glyph);
@@ -135,6 +180,11 @@ bool isEraser(Tool tool)
 QRectF scaleHandle(QRectF bounds)
 {
     return QRectF(bounds.bottomRight() - QPointF(6, 6), QSizeF(12, 12));
+}
+
+QPointF rotationHandle(QRectF bounds)
+{
+    return QPointF(bounds.center().x(), bounds.top() >= 32 ? bounds.top() - 22 : bounds.bottom() + 22);
 }
 
 qreal magnitude(QPointF point)
@@ -241,6 +291,7 @@ BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
         color_ = QColor(222, 36, 59);
     } else {
         setAttribute(Qt::WA_OpaquePaintEvent);
+        setMouseTracking(true);
     }
 
     selectionBar_ = new QWidget(this);
@@ -268,18 +319,28 @@ BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
         control->setFocusPolicy(Qt::NoFocus);
         row->addWidget(control);
         connect(control, &QPushButton::clicked, selectionBar_, std::move(action));
+        return control;
     };
     button(SelectionCommand::Copy, uiText("复制"), [this] { saveSelection(); });
     button(SelectionCommand::Paste, uiText("粘贴"), [this] { pasteSelection(); });
     button(SelectionCommand::Delete, uiText("删除"), [this] { deleteSelection(); });
-    button(SelectionCommand::Color, uiText("改色"), [this] {
+    selectionColor_ = button(SelectionCommand::Color, uiText("改色"), [this] {
         const auto selected = selectedObjects();
-        if (selected.isEmpty())
+        const auto ink = std::find_if(selected.cbegin(), selected.cend(), [](const BoardObject &object) {
+            return object.kind != ObjectKind::Image;
+        });
+        if (ink == selected.cend())
             return;
-        const auto chosen = QColorDialog::getColor(selected.first().color, this, uiText("选区颜色"));
+        const auto chosen = QColorDialog::getColor(ink->color, this, uiText("选区颜色"));
         if (chosen.isValid())
             setSelectionColor(chosen);
     });
+    selectionEditText_ = button(SelectionCommand::Text, uiText("编辑文本"), [this] {
+        if (const auto *object = singleSelectedObject(); object && object->kind == ObjectKind::Text)
+            openTextEditor(object->points.front().position, {}, object->id);
+    });
+    selectionRaise_ = button(SelectionCommand::Raise, uiText("置顶"), [this] { reorderSelection(true); });
+    selectionLower_ = button(SelectionCommand::Lower, uiText("置底"), [this] { reorderSelection(false); });
     selectionBar_->hide();
     selectionPenPoint_ = new QLabel(this);
     selectionPenPoint_->setObjectName(QStringLiteral("selectionPenPoint"));
@@ -345,10 +406,31 @@ void BoardCanvas::setMode(InputMode mode)
     finishTextEdit();
     resetPenState();
     mode_ = mode;
+    if (!desktop_ && automaticBoardInput_) {
+        boardCursorSelected_ = false;
+        activateTool(mode_ == InputMode::Pen ? Tool::Cursor : boardPenTool_);
+        return;
+    }
     announce();
 }
 
+void BoardCanvas::setAutomaticBoardInput(bool enabled)
+{
+    automaticBoardInput_ = enabled;
+    if (enabled && !desktop_ && mode_ == InputMode::Pen) {
+        boardCursorSelected_ = false;
+        activateTool(Tool::Cursor);
+    }
+}
+
 void BoardCanvas::setTool(Tool tool)
+{
+    if (!desktop_)
+        boardCursorSelected_ = tool == Tool::Cursor;
+    activateTool(tool);
+}
+
+void BoardCanvas::activateTool(Tool tool)
 {
     finishTextEdit();
     cancel();
@@ -356,6 +438,8 @@ void BoardCanvas::setTool(Tool tool)
         clearLaserStrokes();
     if (std::exchange(tool_, tool) != tool)
         clearPenCursor();
+    if (!desktop_ && tool != Tool::Cursor)
+        boardPenTool_ = tool;
     if (tool == Tool::Text)
         clearSelection();
     if (tool == Tool::RectangleSelection || tool == Tool::Lasso)
@@ -495,6 +579,8 @@ void BoardCanvas::saveSelection()
         return;
     auto *mime = new QMimeData;
     mime->setData(ClipboardFormat, encodeClipboard(objects));
+    if (objects.size() == 1 && objects.first().kind == ObjectKind::Text)
+        mime->setText(objects.first().text);
     const qreal scale = std::min(2.0, 3072.0 / std::max(bounds.width(), bounds.height()));
     QImage image(qCeil(bounds.width() * scale), qCeil(bounds.height() * scale), QImage::Format_ARGB32_Premultiplied);
     if (!image.isNull()) {
@@ -514,14 +600,60 @@ void BoardCanvas::saveSelection()
     QApplication::clipboard()->setMimeData(mime);
 }
 
-void BoardCanvas::pasteSelection(std::optional<QPointF> target)
+bool BoardCanvas::canPaste() const
 {
     const auto *mime = QApplication::clipboard()->mimeData();
-    if (!mime || !mime->hasFormat(ClipboardFormat))
-        return;
-    auto copies = decodeClipboard(mime->data(ClipboardFormat));
-    if (!copies || copies->isEmpty())
-        return;
+    return mime && (mime->hasFormat(ClipboardFormat) || mime->hasImage() || mime->hasText()
+        || std::any_of(ClipboardImageFormats.cbegin(), ClipboardImageFormats.cend(),
+                       [mime](const QString &format) { return mime->hasFormat(format); }));
+}
+
+bool BoardCanvas::pasteSelection(std::optional<QPointF> target)
+{
+    const auto *mime = QApplication::clipboard()->mimeData();
+    if (!mime)
+        return false;
+    const auto showMessage = [this](const QString &message) {
+        QToolTip::showText(mapToGlobal(rect().center()), message, this);
+    };
+    auto copies = mime->hasFormat(ClipboardFormat) ? decodeClipboard(mime->data(ClipboardFormat)) : std::nullopt;
+    if (!copies || copies->isEmpty()) {
+        const auto center = target.value_or(rect().center());
+        if (auto image = clipboardImage(*mime); !image.isNull()) {
+            if (insertImage(std::move(image), center))
+                return true;
+            showMessage(uiText("工程中的图片已达到容量上限。"));
+            return false;
+        }
+        if (!mime->hasText())
+            return false;
+        auto text = mime->text().replace(QStringLiteral("\r\n"), QStringLiteral("\n"))
+            .replace(u'\r', u'\n').replace(u'\u2028', u'\n').replace(u'\u2029', u'\n');
+        if (text.trimmed().isEmpty())
+            return false;
+        if (text.size() > MaximumBoardTextLength) {
+            showMessage(uiText("文本最多支持 %1 个字符。").arg(MaximumBoardTextLength));
+            return false;
+        }
+        BoardObject object;
+        object.kind = ObjectKind::Text;
+        object.color = inkColor();
+        object.text = std::move(text);
+        const auto font = object.textFont(qRound(object.textSize));
+        const QFontMetricsF metrics(font);
+        qreal longest = 0;
+        for (const auto &line : boardTextLines(object.text, font, 0))
+            longest = std::max(longest, metrics.horizontalAdvance(line));
+        object.textBox = {std::min(longest + 6, std::max(1.0, width() * 0.65 / zoom_)), metrics.lineSpacing()};
+        object.points.append({QPointF{}, {}});
+        copies = QList{std::move(object)};
+        target = center;
+    }
+    if (const qint64 pixels = boardImagePixels(*copies); pixels && pixels > availableImagePixels()) {
+        showMessage(uiText("工程中的图片已达到容量上限。"));
+        return false;
+    }
+    finishTextEdit();
     cancel();
     const QPointF offset = target ? modelPosition(*target) - objectBounds(*copies).center() : QPointF(24, 24);
     clearSelection();
@@ -533,6 +665,60 @@ void BoardCanvas::pasteSelection(std::optional<QPointF> target)
         selection_.insert(copy.id);
         objects.append(std::move(copy));
     }
+    commit(std::move(document));
+    return true;
+}
+
+qint64 BoardCanvas::availableImagePixels() const
+{
+    qint64 available = MaximumBoardImagePixels;
+    for (const auto &page : document().pages)
+        available -= boardImagePixels(page.objects);
+    return available;
+}
+
+bool BoardCanvas::insertImage(QImage image, std::optional<QPointF> target)
+{
+    if (image.width() > MaximumBoardImageSide || image.height() > MaximumBoardImageSide) {
+        const auto size = image.size().scaled(MaximumBoardImageSide, MaximumBoardImageSide, Qt::KeepAspectRatio);
+        image = image.scaled(size.expandedTo(QSize(1, 1)), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    if (image.isNull() || qint64(image.width()) * image.height() > availableImagePixels())
+        return false;
+    finishTextEdit();
+    cancel();
+    clearSelection();
+    const auto viewport = transform().inverted().mapRect(QRectF(rect()));
+    const auto limit = viewport.size() * 0.65;
+    QSizeF size = image.size();
+    if (size.width() > limit.width() || size.height() > limit.height())
+        size.scale(limit, Qt::KeepAspectRatio);
+    const auto center = target ? modelPosition(*target) : viewport.center();
+    const auto position = center - QPointF(size.width() / 2, size.height() / 2);
+
+    BoardObject object;
+    object.kind = ObjectKind::Image;
+    object.image = std::move(image);
+    object.points = {{position, {}}, {position + QPointF(size.width(), size.height()), {}}};
+    selection_.insert(object.id);
+    auto document = history_.document();
+    document.pages[pageIndex_].objects.append(std::move(object));
+    commit(std::move(document));
+    return true;
+}
+
+void BoardCanvas::reorderSelection(bool front)
+{
+    if (!hasSelection())
+        return;
+    const auto predicate = [this, front](const BoardObject &object) { return selection_.contains(object.id) != front; };
+    const auto &current = page().objects;
+    if (std::is_partitioned(current.cbegin(), current.cend(), predicate))
+        return;
+    cancel();
+    auto document = history_.document();
+    auto &objects = document.pages[pageIndex_].objects;
+    std::stable_partition(objects.begin(), objects.end(), predicate);
     commit(std::move(document));
 }
 
@@ -555,7 +741,7 @@ void BoardCanvas::setSelectionColor(const QColor &color)
     auto document = history_.document();
     bool altered = false;
     for (auto &object : document.pages[pageIndex_].objects) {
-        if (selection_.contains(object.id) && object.color != color) {
+        if (object.kind != ObjectKind::Image && selection_.contains(object.id) && object.color != color) {
             object.color = color;
             altered = true;
         }
@@ -802,7 +988,7 @@ static void paintInkLayer(QImage &layer, const QTransform &view, const QList<Boa
             continue;
         const auto bounds = view.mapRect(geometry.bounds(object)).adjusted(-2, -2, 2, 2).toAlignedRect();
         if (dirty.intersects(bounds))
-            painter.fillPath(geometry.outline(object), object.color);
+            paintObject(painter, object, &geometry);
     }
 }
 
@@ -927,7 +1113,8 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
     }
     painter.setRenderHint(QPainter::Antialiasing);
     const auto view = transform();
-    const bool transforming = gesture_.action == Action::Move || gesture_.action == Action::Scale;
+    const bool transforming = gesture_.action == Action::Move || gesture_.action == Action::Scale
+        || gesture_.action == Action::Rotate;
     const bool erasing = gesture_.eraseChanged;
     const bool previewZoom = zoomPreviewTimer_.isActive() && gesture_.source == Source::None
         && !inkLayer_.isNull() && inkLayerPage_ == page().id && view.m11() != inkLayerView_.m11();
@@ -961,10 +1148,11 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
             if (transforming && selection_.contains(object.id)) {
                 auto adjusted = object;
                 adjusted.transform(gesture_.scale, gesture_.anchor, gesture_.move);
+                adjusted.imageRotation += gesture_.rotation;
                 if (adjusted.approximateBounds().intersects(dirty))
-                    painter.fillPath(adjusted.outline(), adjusted.color);
+                    paintObject(painter, adjusted);
             } else if (inkGeometry_.bounds(object).intersects(dirty)) {
-                painter.fillPath(inkGeometry_.outline(object), object.color);
+                paintObject(painter, object, &inkGeometry_);
             }
         }
     }
@@ -1015,6 +1203,18 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
         painter.setPen(Qt::NoPen);
         painter.setBrush(selectionColor);
         painter.drawRoundedRect(scaleHandle(bounds), 2, 2);
+        if (const auto *object = singleSelectedObject(); object && object->kind == ObjectKind::Image
+            && gesture_.action != Action::Rotate) {
+            const auto center = rotationHandle(bounds);
+            const auto edge = center.y() < bounds.top() ? bounds.top() : bounds.bottom();
+            painter.setPen(QPen(selectionColor, 1.5));
+            painter.drawLine(QPointF(center.x(), edge), center);
+            painter.setBrush(Qt::white);
+            painter.drawEllipse(center, 9, 9);
+            painter.drawArc(QRectF(center - QPointF(4, 4), QSizeF(8, 8)), -65 * 16, 280 * 16);
+            const QPointF arrow[] = {center + QPointF(1, -5), center + QPointF(4, -3), center + QPointF(4.5, -6)};
+            painter.drawPolyline(arrow, std::size(arrow));
+        }
     }
     if (!laserStrokes_.isEmpty()) {
         painter.save();
@@ -1072,6 +1272,8 @@ void BoardCanvas::resizeEvent(QResizeEvent *event)
 
 void BoardCanvas::mousePressEvent(QMouseEvent *event)
 {
+    if (event->source() == Qt::MouseEventNotSynthesized)
+        useBoardMouse(event->position());
     if (textEditorPanelAt(event->position())) {
         event->accept();
         return;
@@ -1092,8 +1294,8 @@ void BoardCanvas::mousePressEvent(QMouseEvent *event)
         setFocus(Qt::MouseFocusReason);
         clearPenCursor();
         event->accept();
-    } else if (!mousePan_ && event->button() == Qt::LeftButton && tool_ != Tool::Cursor
-               && (mode_ == InputMode::Hand || tool_ == Tool::Text)) {
+    } else if (!mousePan_ && event->button() == Qt::LeftButton && (tool_ != Tool::Cursor || !desktop_)
+               && (mode_ == InputMode::Hand || tool_ == Tool::Text || tool_ == Tool::Cursor)) {
         if (!desktop_)
             setFocus(Qt::MouseFocusReason);
         start(Source::Mouse, event->position(), {}, tool_);
@@ -1103,8 +1305,23 @@ void BoardCanvas::mousePressEvent(QMouseEvent *event)
     }
 }
 
+void BoardCanvas::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    if (!desktop_ && tool_ == Tool::Cursor && !textEdit_ && event->button() == Qt::LeftButton) {
+        if (const auto *object = objectAt(modelPosition(event->position())); object && object->kind == ObjectKind::Text) {
+            cancel();
+            openTextEditor(object->points.front().position, {}, object->id);
+            event->accept();
+            return;
+        }
+    }
+    QWidget::mouseDoubleClickEvent(event);
+}
+
 void BoardCanvas::mouseMoveEvent(QMouseEvent *event)
 {
+    if (event->source() == Qt::MouseEventNotSynthesized)
+        useBoardMouse(event->position());
     if (mousePan_) {
         if (event->buttons().testFlag(Qt::MiddleButton)) {
             panWithMouse(event->position());
@@ -1143,6 +1360,7 @@ void BoardCanvas::wheelEvent(QWheelEvent *event)
         QWidget::wheelEvent(event);
         return;
     }
+    useBoardMouse(event->position());
     const auto pixels = event->pixelDelta();
     const auto steps = event->angleDelta();
     if (event->modifiers().testFlag(Qt::ControlModifier)) {
@@ -1185,14 +1403,13 @@ void BoardCanvas::keyPressEvent(QKeyEvent *event)
 
 void BoardCanvas::contextMenuEvent(QContextMenuEvent *event)
 {
-    if (tool_ == Tool::Cursor || (desktop_ && mode_ == InputMode::Pen)) {
+    if (desktop_ && (tool_ == Tool::Cursor || mode_ == InputMode::Pen)) {
         event->ignore();
         return;
     }
     QMenu menu;
     auto *paste = menu.addAction(uiText("粘贴"));
-    const auto *mime = QApplication::clipboard()->mimeData();
-    paste->setEnabled(mime && mime->hasFormat(ClipboardFormat));
+    paste->setEnabled(canPaste());
     if (menu.exec(event->globalPos()) == paste)
         pasteSelection(event->pos());
 }
@@ -1261,6 +1478,14 @@ void BoardCanvas::resolveSideRelease(bool stillHeld)
 
 void BoardCanvas::onPen(const PenSample &sample, bool fromToolbar)
 {
+    if (!desktop_ && mode_ == InputMode::Pen && automaticBoardInput_ && !fromToolbar && !sample.historical
+        && sample.phase != PenPhase::Cancel && !QApplication::activePopupWidget() && !QApplication::activeModalWidget()) {
+        lastBoardPenPosition_ = sample.local;
+        lastBoardPenTime_ = GetTickCount();
+        if (tool_ == Tool::Cursor && !boardCursorSelected_ && !textEdit_ && !mousePan_ && gesture_.source == Source::None
+            && (sample.phase == PenPhase::Hover || sample.phase == PenPhase::Down))
+            activateTool(boardPenTool_);
+    }
     const auto state = penStates_.constFind(sample.device);
     if (sample.phase == PenPhase::Cancel) {
         if (!pendingSideSamples_.isEmpty() && pendingSideSamples_.constFirst().sample.pointer == sample.pointer) {
@@ -1300,6 +1525,17 @@ void BoardCanvas::onPen(const PenSample &sample, bool fromToolbar)
     if (!pendingSideSamples_.isEmpty())
         resolveSideRelease(false);
     processPen(sample, fromToolbar);
+}
+
+void BoardCanvas::useBoardMouse(QPointF position)
+{
+    if (desktop_ || mode_ != InputMode::Pen || !automaticBoardInput_ || tool_ == Tool::Cursor || tool_ == Tool::Text
+        || penPointer_ || penButtonPointer_ || gesture_.source != Source::None || mousePan_)
+        return;
+    if (lastBoardPenPosition_ && GetTickCount() - lastBoardPenTime_ < 36
+        && QLineF(position, *lastBoardPenPosition_).length() <= 2)
+        return;
+    activateTool(Tool::Cursor);
 }
 
 void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
@@ -1353,7 +1589,7 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
         state.temporary = (relevant & defaults->erase) ? Tool::PointEraser : sideSelectionShape_;
     }
     state.held = relevant;
-    const auto currentTool = tool_ == Tool::Cursor ? Tool::Cursor : visibleTool();
+    const auto currentTool = desktop_ && tool_ == Tool::Cursor ? Tool::Cursor : visibleTool();
     const bool newSideSelection = state.temporary == currentTool
         && (currentTool == Tool::Lasso || currentTool == Tool::RectangleSelection);
     const bool eraserPressed = !previousTemporary && state.temporary == Tool::PointEraser
@@ -1381,7 +1617,7 @@ void BoardCanvas::processPen(const PenSample &sample, bool fromToolbar)
     if (pressureChanged)
         pressureEffective_ = sample.pressure.has_value();
 
-    if (currentTool != Tool::Cursor)
+    if (currentTool != Tool::Cursor || !desktop_)
         setPenCursor(position, currentTool);
     else
         clearPenCursor();
@@ -1511,7 +1747,7 @@ void BoardCanvas::touch(QTouchEvent &event)
 
 void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> pressure, Tool tool, bool startNewSelection)
 {
-    if (gesture_.source != Source::None || tool == Tool::Cursor || mousePan_
+    if (gesture_.source != Source::None || (desktop_ && tool == Tool::Cursor) || mousePan_
         || (textEdit_ && (source != Source::Mouse || tool != Tool::Text)))
         return;
     const auto point = modelPosition(local);
@@ -1531,10 +1767,25 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
     }
     const bool eraser = isEraser(tool);
     const auto selectedBounds = hadSelection ? visibleSelection() : QRectF{};
+    const auto *selected = singleSelectedObject();
     QRectF inkDirty;
-    if (!eraser && !startNewSelection && hadSelection && scaleHandle(selectedBounds).adjusted(-3, -3, 3, 3).contains(local)) {
+    if (!eraser && !startNewSelection && selected && selected->kind == ObjectKind::Image
+        && QLineF(rotationHandle(selectedBounds), local).length() <= 12) {
+        gesture_.action = Action::Rotate;
+        gesture_.anchor = selected->imageRect().center();
+        selectionPath_ = {};
+    } else if (!eraser && !startNewSelection && hadSelection && scaleHandle(selectedBounds).adjusted(-3, -3, 3, 3).contains(local)) {
         gesture_.action = Action::Scale;
         gesture_.anchor = modelPosition(selectedBounds.topLeft());
+    } else if (tool == Tool::Cursor) {
+        const auto *object = objectAt(point);
+        if (!object || !selection_.contains(object->id)) {
+            clearSelection();
+            if (object)
+                selection_.insert(object->id);
+        }
+        if (object)
+            gesture_.action = Action::Move;
     } else if (!eraser && !startNewSelection && hadSelection
                && (selectionPath_.isEmpty() ? selectedBounds.contains(local) : selectionPath_.contains(point))) {
         gesture_.action = Action::Move;
@@ -1546,7 +1797,10 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
         clearSelection();
         gesture_.action = Action::Erase;
         gesture_.eraseRadius = eraserRadius_ / zoom_;
-        if (tool == Tool::WholeEraser)
+        const auto &objects = page().objects;
+        if (tool == Tool::WholeEraser || std::any_of(objects.cbegin(), objects.cend(), [](const BoardObject &object) {
+                return object.kind == ObjectKind::Image;
+            }))
             gesture_.erased = history_.document();
         inkDirty = erase(point, point);
     } else {
@@ -1630,6 +1884,13 @@ void BoardCanvas::move(QPointF local, std::optional<qreal> pressure)
         redrawAll = true;
         break;
     }
+    case Action::Rotate:
+        if (position != gesture_.anchor) {
+            const QLineF start(gesture_.anchor, gesture_.start);
+            gesture_.rotation = std::remainder(-start.angleTo(QLineF(gesture_.anchor, position)), 360.0);
+        }
+        redrawAll = true;
+        break;
     case Action::Text:
         gesture_.textDragging |= ((position - gesture_.start) * zoom_).manhattanLength() >= QApplication::startDragDistance();
         redrawAll = gesture_.textDragging;
@@ -1728,11 +1989,15 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
     } else if (gesture.action == Action::Select) {
         select(gesture);
     } else if ((gesture.action == Action::Move && !gesture.move.isNull())
-               || (gesture.action == Action::Scale && !qFuzzyCompare(gesture.scale, 1))) {
+               || (gesture.action == Action::Scale && !qFuzzyCompare(gesture.scale, 1))
+               || (gesture.action == Action::Rotate && !qFuzzyIsNull(gesture.rotation))) {
         auto document = history_.document();
         for (auto &object : document.pages[pageIndex_].objects) {
-            if (selection_.contains(object.id))
+            if (selection_.contains(object.id)) {
                 object.transform(gesture.scale, gesture.anchor, gesture.move);
+                if (gesture.action == Action::Rotate)
+                    object.imageRotation = std::remainder(object.imageRotation + gesture.rotation, 360.0);
+            }
         }
         selectionPath_ = selectionTransform(gesture.scale, gesture.anchor, gesture.move).map(selectionPath_);
         commit(std::move(document));
@@ -1785,20 +2050,24 @@ QRectF BoardCanvas::textDragRect(const Gesture &gesture) const
     return QRectF(topLeft, QSizeF(boxWidth, boxHeight));
 }
 
-void BoardCanvas::openTextEditor(QPointF position, QRectF region)
+void BoardCanvas::openTextEditor(QPointF position, QRectF region, QUuid requested)
 {
     if (textEdit_)
         return;
     const QPointF padding(BoardTextBoxPadding, BoardTextBoxPadding);
     const auto &objects = page().objects;
-    const auto existing = std::find_if(objects.crbegin(), objects.crend(), [position, region, padding](const BoardObject &object) {
+    const auto existing = std::find_if(objects.crbegin(), objects.crend(), [position, region, padding, requested](const BoardObject &object) {
         if (!region.isEmpty() || object.kind != ObjectKind::Text)
             return false;
+        if (!requested.isNull())
+            return object.id == requested;
         const auto box = QRectF(object.points.constFirst().position - padding, object.textBox + QSizeF(padding.x() * 2, padding.y() * 2));
         return object.approximateBounds().adjusted(-4, -4, 4, 4).contains(position)
             || (!object.textBox.isEmpty() && box.contains(position));
     });
     const bool editing = existing != objects.crend();
+    clearSelection();
+    placeSelectionBar();
     BoardObject object;
     if (editing) {
         object = *existing;
@@ -2201,28 +2470,41 @@ void BoardCanvas::select(const Gesture &gesture)
 {
     clearSelection();
     if (magnitude(gesture.start - gesture.last) * zoom_ <= 5 && gesture.lasso.size() < 4) {
-        QPainterPath point;
-        point.addEllipse(gesture.last, 5 / zoom_, 5 / zoom_);
-        const auto bounds = point.boundingRect();
-        for (auto it = page().objects.crbegin(); it != page().objects.crend(); ++it) {
-            if (bounds.intersects(inkGeometry_.bounds(*it))
-                && point.intersects(inkGeometry_.outline(*it))) {
-                selection_.insert(it->id);
-                break;
-            }
-        }
+        if (const auto *object = objectAt(gesture.last))
+            selection_.insert(object->id);
     } else {
         const auto region = marquee(gesture);
         const auto bounds = region.boundingRect();
+        bool selectedImage = false;
         for (const auto &object : page().objects) {
-            if (bounds.intersects(inkGeometry_.bounds(object))
-                && region.contains(inkGeometry_.outline(object)))
+            if (!bounds.intersects(inkGeometry_.bounds(object)))
+                continue;
+            const auto outline = inkGeometry_.outline(object);
+            const bool image = object.kind == ObjectKind::Image;
+            if (image ? region.intersects(outline) : region.contains(outline)) {
                 selection_.insert(object.id);
+                selectedImage |= image;
+            }
         }
-        if (hasSelection() && gesture.tool == Tool::Lasso)
+        if (hasSelection() && gesture.tool == Tool::Lasso && !selectedImage)
             selectionPath_ = region;
     }
     announce();
+}
+
+const BoardObject *BoardCanvas::objectAt(QPointF position)
+{
+    QPainterPath tap;
+    tap.addEllipse(position, 5 / zoom_, 5 / zoom_);
+    const auto area = tap.boundingRect();
+    for (auto it = page().objects.crbegin(); it != page().objects.crend(); ++it) {
+        if (it->kind == ObjectKind::Text && !it->textBox.isEmpty()
+            && QRectF(it->points.front().position, it->textBox).contains(position))
+            return &*it;
+        if (area.intersects(inkGeometry_.bounds(*it)) && tap.intersects(inkGeometry_.outline(*it)))
+            return &*it;
+    }
+    return nullptr;
 }
 
 void BoardCanvas::commit(BoardDocument document, bool keepInkLayer, const QRegion &dirty)
@@ -2251,7 +2533,7 @@ void BoardCanvas::afterRevision(const QUuid &visiblePage, int fallback)
 
 QRectF BoardCanvas::erase(QPointF from, QPointF to)
 {
-    if (gesture_.tool == Tool::PointEraser) {
+    if (!gesture_.erased) {
         ensureEraseLayer();
         auto &trace = gesture_.eraseTrace;
         if (trace.isEmpty())
@@ -2277,7 +2559,7 @@ QRectF BoardCanvas::erase(QPointF from, QPointF to)
     ensureEraseLayer();
     auto &objects = gesture_.erased->pages[pageIndex_].objects;
     QRectF dirty;
-    if (eraseObjects(objects, from, to, gesture_.eraseRadius, true, &dirty, &inkGeometry_)) {
+    if (eraseObjects(objects, from, to, gesture_.eraseRadius, gesture_.tool == Tool::WholeEraser, &dirty, &inkGeometry_)) {
         gesture_.eraseChanged = true;
         const auto region = gesture_.eraseLayerView.mapRect(dirty).adjusted(-2, -2, 2, 2).toAlignedRect();
         paintInkLayer(gesture_.eraseLayer, gesture_.eraseLayerView, objects, QRegion(region.intersected(rect())),
@@ -2356,8 +2638,15 @@ QRectF BoardCanvas::visibleSelection()
 {
     QRectF bounds;
     for (const auto &object : page().objects) {
-        if (selection_.contains(object.id))
+        if (!selection_.contains(object.id))
+            continue;
+        if (gesture_.action == Action::Rotate) {
+            auto rotated = object;
+            rotated.imageRotation += gesture_.rotation;
+            bounds = bounds.united(rotated.approximateBounds());
+        } else {
             bounds = bounds.united(inkGeometry_.outline(object).boundingRect());
+        }
     }
     if (gesture_.action == Action::Move || gesture_.action == Action::Scale) {
         const auto top = gesture_.anchor + (bounds.topLeft() - gesture_.anchor) * gesture_.scale + gesture_.move;
@@ -2376,6 +2665,17 @@ QList<BoardObject> BoardCanvas::selectedObjects() const
     return objects;
 }
 
+const BoardObject *BoardCanvas::singleSelectedObject() const
+{
+    if (selection_.size() != 1)
+        return nullptr;
+    const auto &objects = page().objects;
+    const auto found = std::find_if(objects.cbegin(), objects.cend(), [this](const BoardObject &object) {
+        return selection_.contains(object.id);
+    });
+    return found == objects.cend() ? nullptr : &*found;
+}
+
 void BoardCanvas::placeSelectionBar()
 {
     if (!selectionBar_)
@@ -2385,18 +2685,30 @@ void BoardCanvas::placeSelectionBar()
         updateSelectionPenFeedback();
         return;
     }
-    selectionBar_->adjustSize();
     const auto bounds = visibleSelection();
     if (!bounds.intersects(rect())) {
         selectionBar_->hide();
         updateSelectionPenFeedback();
         return;
     }
+    const auto *single = singleSelectedObject();
+    const bool editingImage = single && single->kind == ObjectKind::Image;
+    const bool editingText = single && single->kind == ObjectKind::Text;
+    const auto &objects = page().objects;
+    const bool includesImage = std::any_of(objects.cbegin(), objects.cend(), [this](const BoardObject &object) {
+        return object.kind == ObjectKind::Image && selection_.contains(object.id);
+    });
+    selectionColor_->setVisible(!editingImage);
+    selectionEditText_->setVisible(editingText);
+    selectionRaise_->setVisible(includesImage || editingText);
+    selectionLower_->setVisible(includesImage || editingText);
+    selectionBar_->adjustSize();
     const auto size = selectionBar_->size();
     const int right = qRound(bounds.right()) + 10;
     const int x = right + size.width() <= width() ? right : qRound(bounds.left()) - size.width() - 10;
-    const int y = qRound(bounds.top()) >= size.height() + 7 ? qRound(bounds.top()) - size.height() - 7
-                                                             : qRound(bounds.bottom()) + 10;
+    const qreal top = editingImage ? std::min(bounds.top(), rotationHandle(bounds).y() - 11) : bounds.top();
+    const qreal bottom = editingImage ? std::max(bounds.bottom(), rotationHandle(bounds).y() + 11) : bounds.bottom();
+    const int y = qRound(top) >= size.height() + 7 ? qRound(top) - size.height() - 7 : qRound(bottom) + 10;
     selectionBar_->move(std::clamp(x, 0, std::max(0, width() - size.width())),
                         std::clamp(y, 0, std::max(0, height() - size.height())));
     selectionBar_->show();
