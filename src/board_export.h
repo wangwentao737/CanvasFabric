@@ -17,6 +17,7 @@ struct ExportTile {
     bool desktop = false;
 };
 
+QString chooseExportPath(QWidget *parent, const QString &title, const QString &extension);
 void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
                      std::function<QImage()> captureBackground = {});
 bool saveSinglePdf(const QString &fileName, const QList<ExportTile> &tiles, QString &error);

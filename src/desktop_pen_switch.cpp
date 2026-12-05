@@ -1,5 +1,4 @@
 #include "desktop_pen_switch.h"
-#include "ui_language.h"
 
 #include "pen_input.h"
 
@@ -24,7 +23,6 @@ struct DigitizerSample {
     bool inRange = false;
     bool tip = false;
     std::optional<QPoint> position;
-    std::optional<ULONG> pressure;
     bool eraser = false;
     bool barrel = false;
     bool secondBarrel = false;
@@ -38,7 +36,6 @@ namespace {
 constexpr USAGE Digitizer = 0x0d;
 constexpr USAGE InRange = 0x32;
 constexpr USAGE TipSwitch = 0x42;
-constexpr USAGE TipPressure = 0x30;
 constexpr USAGE InvertedSwitch = 0x3c;
 constexpr USAGE BarrelSwitch = 0x44;
 constexpr USAGE EraserSwitch = 0x45;
@@ -56,7 +53,6 @@ struct DigitizerDevice {
     ULONG usageCapacity = 0;
     bool hasInRange = false;
     bool valid = false;
-    DWORD lastDiagnostic = 0;
     std::optional<DigitizerSample> previous;
 
     PHIDP_PREPARSED_DATA descriptor() const
@@ -108,7 +104,7 @@ DigitizerDevice describeDigitizer(HANDLE device)
     return result;
 }
 
-std::optional<DigitizerSample> decode(const DigitizerDevice &device, char *report, ULONG length, bool includePressure = false)
+std::optional<DigitizerSample> decode(const DigitizerDevice &device, char *report, ULONG length)
 {
     QVarLengthArray<USAGE, 16> active(device.usageCapacity);
     auto count = device.usageCapacity;
@@ -127,12 +123,6 @@ std::optional<DigitizerSample> decode(const DigitizerDevice &device, char *repor
     sample.barrel = includes(BarrelSwitch);
     sample.secondBarrel = includes(SecondBarrelSwitch);
     sample.inverted = includes(InvertedSwitch);
-    if (includePressure) {
-        ULONG pressure = 0;
-        if (HidP_GetUsageValue(HidP_Input, Digitizer, 0, TipPressure, &pressure, descriptor, report, length)
-            == HIDP_STATUS_SUCCESS)
-            sample.pressure = pressure;
-    }
     ULONG x = 0;
     ULONG y = 0;
     if (HidP_GetUsageValue(HidP_Input, Desktop, 0, PositionX, &x, descriptor, report, length) == HIDP_STATUS_SUCCESS
@@ -247,14 +237,9 @@ bool DesktopPenSwitch::start(HWND toolbar, Scene scene)
 
     state_->scene = scene;
     state_->toolbar = toolbar;
-    if (scene == Scene::DesktopAutomatic || rawDiagnostic_) {
-        const bool registered = updateRawRegistration(true);
-        if (!registered && rawDiagnostic_)
-            rawDiagnostic_(uiText("后台数位器 Raw Input · 注册失败（%1）").arg(GetLastError()));
-        if (!registered && scene == Scene::DesktopAutomatic) {
-            stop();
-            return false;
-        }
+    if (scene == Scene::DesktopAutomatic && !updateRawRegistration(true)) {
+        stop();
+        return false;
     }
     installed_ = this;
     return true;
@@ -308,16 +293,6 @@ bool DesktopPenSwitch::updateRawRegistration(bool wanted)
     return true;
 }
 
-void DesktopPenSwitch::setRawDiagnostic(std::function<void(const QString &)> report)
-{
-    rawDiagnostic_ = std::move(report);
-    if (active()) {
-        const bool registered = updateRawRegistration(state_->scene == Scene::DesktopAutomatic || bool(rawDiagnostic_));
-        if (!registered && rawDiagnostic_)
-            rawDiagnostic_(uiText("后台数位器 Raw Input · 注册失败（%1）").arg(GetLastError()));
-    }
-}
-
 void DesktopPenSwitch::setOverlay(HWND window, bool penSelected)
 {
     if (!active())
@@ -336,7 +311,7 @@ void DesktopPenSwitch::setOverlay(HWND window, bool penSelected)
 
 void DesktopPenSwitch::receiveRawInput(HRAWINPUT handle)
 {
-    if (!active() || (state_->scene != Scene::DesktopAutomatic && !rawDiagnostic_))
+    if (!active() || state_->scene != Scene::DesktopAutomatic)
         return;
     UINT size = 0;
     if (GetRawInputData(handle, RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)) == UINT(-1)
@@ -366,25 +341,11 @@ void DesktopPenSwitch::receiveRawInput(HRAWINPUT handle)
         return;
 
     for (DWORD i = 0; i < reportCount; ++i) {
-        const auto sample = decode(device, storage.data() + reportOffset + size_t(i) * reportSize, reportSize,
-                                   bool(rawDiagnostic_));
+        const auto sample = decode(device, storage.data() + reportOffset + size_t(i) * reportSize, reportSize);
         if (!sample)
             continue;
         const auto before = std::exchange(device.previous, sample);
-        if (rawDiagnostic_) {
-            const auto now = GetTickCount();
-            const bool pressureChanged = !before || (before->pressure.value_or(0) > 0) != (sample->pressure.value_or(0) > 0);
-            if (pressureChanged || before->tip != sample->tip || before->barrel != sample->barrel
-                || before->eraser != sample->eraser || before->inRange != sample->inRange
-                || now - device.lastDiagnostic >= 250) {
-                device.lastDiagnostic = now;
-                rawDiagnostic_(uiText("后台数位器 Raw Input · 设备 0x%1 · 0D:42=%2 0D:44=%3 0D:45=%4 · 原始压力 %5")
-                    .arg(reinterpret_cast<quintptr>(header.hDevice), 0, 16).arg(sample->tip).arg(sample->barrel).arg(sample->eraser)
-                    .arg(sample->pressure ? QString::number(*sample->pressure) : uiText("无")));
-            }
-        }
-        if (state_->scene == Scene::DesktopAutomatic)
-            handleDigitizerSample(header.hDevice, *sample, before ? &*before : nullptr);
+        handleDigitizerSample(header.hDevice, *sample, before ? &*before : nullptr);
     }
 }
 
@@ -411,8 +372,6 @@ void DesktopPenSwitch::handleDigitizerSample(HANDLE device, const DigitizerSampl
         state_->nativePenSwitches = 0;
         // Keep the overlay ready for the next stroke until real mouse input takes over.
         syncCursor();
-        if (rawDiagnostic_ && state_->penSelected && !state_->mouseSwitched)
-            rawDiagnostic_(uiText("批注输入 · 笔离开感应范围，保留批注窗口命中"));
     }
 }
 
@@ -592,8 +551,6 @@ void DesktopPenSwitch::mouseActivity(WPARAM type, const MSLLHOOKSTRUCT &event)
         const auto style = GetWindowLongPtrW(state_->overlay, GWL_EXSTYLE);
         if (!(style & WS_EX_TRANSPARENT))
             SetWindowLongPtrW(state_->overlay, GWL_EXSTYLE, style | WS_EX_TRANSPARENT);
-        if (rawDiagnostic_)
-            rawDiagnostic_(uiText("批注输入 · 鼠标接手，切换窗口命中（消息 0x%1）").arg(type, 0, 16));
         // Complete Qt's state transition after the native hook has returned.
         selectCursor();
     }
@@ -631,18 +588,13 @@ void DesktopPenSwitch::selectPen(bool penButtonActive)
             const auto style = GetWindowLongPtrW(state_->overlay, GWL_EXSTYLE);
             SetWindowLongPtrW(state_->overlay, GWL_EXSTYLE, style & ~WS_EX_TRANSPARENT);
         }
-        if (rawDiagnostic_)
-            rawDiagnostic_(uiText("批注输入 · 笔活动恢复窗口命中，取消待生效的光标切换"));
     }
     if (state_->cursorPending) {
         ++state_->revision;
         state_->cursorPending = false;
     }
-    if (!state_->penSelected) {
+    if (!state_->penSelected)
         switchTool_(true);
-        if (rawDiagnostic_ && state_->penSelected)
-            rawDiagnostic_(uiText("批注输入 · 笔活动恢复窗口命中"));
-    }
 }
 
 } // namespace canvasfabric

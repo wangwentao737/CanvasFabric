@@ -11,7 +11,6 @@
 #include <windowsx.h>
 
 #include <algorithm>
-#include <cmath>
 #include <iterator>
 #include <string>
 #include <utility>
@@ -62,25 +61,6 @@ std::pair<QString, QString> describeDevice(HANDLE handle)
     return {name, name};
 }
 
-QString pointerMessageName(UINT message)
-{
-    switch (message) {
-    case WM_POINTERENTER: return uiText("进入");
-    case WM_POINTERLEAVE: return uiText("离开");
-    case WM_POINTERDOWN: return uiText("落笔");
-    case WM_POINTERUPDATE: return uiText("更新");
-    case WM_POINTERUP: return uiText("抬笔");
-    case WM_POINTERCAPTURECHANGED: return uiText("捕获变化");
-    default: return QStringLiteral("0x%1").arg(message, 0, 16);
-    }
-}
-
-QString hidUsage(const POINTER_DEVICE_PROPERTY &property)
-{
-    return QStringLiteral("%1:%2").arg(property.usagePageId, 2, 16, QLatin1Char('0'))
-                                  .arg(property.usageId, 2, 16, QLatin1Char('0'));
-}
-
 bool isButtonProperty(const POINTER_DEVICE_PROPERTY &property)
 {
     if (property.usagePageId == 0x0d) {
@@ -101,11 +81,6 @@ bool isButtonProperty(const POINTER_DEVICE_PROPERTY &property)
         && property.logicalMin == 0 && property.logicalMax == 1;
 }
 
-struct RawPointerProperties {
-    std::vector<POINTER_DEVICE_PROPERTY> fields;
-    QString description;
-};
-
 struct RawPenData {
     std::optional<bool> tip;
     std::optional<bool> eraser;
@@ -113,90 +88,53 @@ struct RawPenData {
     std::optional<bool> barrel;
     std::optional<bool> secondBarrel;
     std::optional<qreal> pressure;
-    std::optional<LONG> reportedPressure;
-    QString trace;
 };
 
-RawPointerProperties pointerProperties(HANDLE device)
+std::vector<POINTER_DEVICE_PROPERTY> pointerProperties(HANDLE device)
 {
     UINT32 count = 0;
-    if (!GetPointerDeviceProperties(device, &count, nullptr))
-        return {{}, uiText("读取属性失败（%1）").arg(GetLastError())};
-    if (count == 0 || count > 4096)
-        return {{}, uiText("属性数量 %1").arg(count)};
+    if (!GetPointerDeviceProperties(device, &count, nullptr) || count == 0 || count > 4096)
+        return {};
     std::vector<POINTER_DEVICE_PROPERTY> properties(count);
     if (!GetPointerDeviceProperties(device, &count, properties.data()))
-        return {{}, uiText("读取属性失败（%1）").arg(GetLastError())};
+        return {};
     properties.resize(std::min<size_t>(count, properties.size()));
-    QStringList usages;
-    RawPointerProperties result;
-    for (const auto &property : properties) {
+    std::erase_if(properties, [](const auto &property) {
         const bool tipPressure = property.usagePageId == 0x0d && property.usageId == 0x30
             && property.logicalMax > property.logicalMin;
-        if (isButtonProperty(property) || tipPressure) {
-            result.fields.push_back(property);
-            usages.append(hidUsage(property));
-        }
-    }
-    result.description = uiText("%1 项属性，使用原始字段 %2")
-        .arg(count).arg(usages.isEmpty() ? uiText("无") : usages.join(QLatin1Char(' ')));
-    return result;
+        return !isButtonProperty(property) && !tipPressure;
+    });
+    return properties;
 }
 
 } // namespace
 
 struct PenInput::NativePointerData {
-    struct TraceFrame {
-        QString state;
-        QPoint position;
-        quint32 sampleTime = 0;
-        quint32 loggedTime = 0;
-        bool contact = false;
-    };
+    QHash<quintptr, std::vector<POINTER_DEVICE_PROPERTY>> properties;
 
-    QHash<quintptr, RawPointerProperties> properties;
-    QHash<quint32, TraceFrame> traceFrames;
-
-    void clearFrames()
-    {
-        traceFrames.clear();
-    }
-
-    RawPenData read(const POINTER_PEN_INFO &pen, const DiagnosticHandler &report)
+    RawPenData read(const POINTER_PEN_INFO &pen)
     {
         const auto &info = pen.pointerInfo;
         const auto device = reinterpret_cast<quintptr>(info.sourceDevice);
         auto it = properties.find(device);
-        if (it == properties.end()) {
+        if (it == properties.end())
             it = properties.insert(device, pointerProperties(info.sourceDevice));
-            if (report) {
-                report(uiText("设备 0x%1 · Windows 指针设备属性 · %2").arg(device, 0, 16).arg(it->description));
-            }
-        }
+        auto &fields = it.value();
+        if (fields.empty())
+            return {};
+        QVarLengthArray<LONG, 16> values(static_cast<qsizetype>(fields.size()));
+        if (!GetRawPointerDeviceData(info.pointerId, 1, static_cast<UINT32>(fields.size()), fields.data(), values.data()))
+            return {};
+
         RawPenData result;
-        if (it->fields.empty()) {
-            result.trace = uiText("无原始笔数据");
-            return result;
-        }
-        QVarLengthArray<LONG, 16> values(static_cast<qsizetype>(it->fields.size()));
-        if (!GetRawPointerDeviceData(info.pointerId, 1, static_cast<UINT32>(it->fields.size()),
-                                     it->fields.data(), values.data())) {
-            result.trace = uiText("读取原始笔数据失败（%1）").arg(GetLastError());
-            return result;
-        }
-        QStringList switches;
-        for (size_t index = 0; index < it->fields.size(); ++index) {
-            const auto &property = it->fields[index];
+        for (size_t index = 0; index < fields.size(); ++index) {
+            const auto &property = fields[index];
             const auto value = values[static_cast<qsizetype>(index)];
-            if (report && !(property.usagePageId == 0x0d && property.usageId == 0x30))
-                switches.append(QStringLiteral("%1=%2").arg(hidUsage(property)).arg(value));
             if (property.usagePageId == 0x0d) {
                 switch (property.usageId) {
                 case 0x30:
                     result.pressure = std::clamp((qreal(value) - property.logicalMin)
                         / (qreal(property.logicalMax) - property.logicalMin), 0.0, 1.0);
-                    if (report)
-                        result.reportedPressure = value;
                     break;
                 case 0x3c: result.invert = value != 0; break;
                 case 0x42: result.tip = value != 0; break;
@@ -207,44 +145,7 @@ struct PenInput::NativePointerData {
                 }
             }
         }
-        if (report)
-            result.trace = switches.join(QLatin1Char(' '));
         return result;
-    }
-
-    void tracePen(UINT message, const POINTER_PEN_INFO &pen, const RawPenData &switches, DWORD receivedAt,
-                  const DiagnosticHandler &report)
-    {
-        const auto &info = pen.pointerInfo;
-        const bool contact = switches.tip.value_or((info.pointerFlags & POINTER_FLAG_INCONTACT) != 0);
-        const auto position = QPoint(info.ptPixelLocation.x, info.ptPixelLocation.y);
-        const auto state = QStringLiteral("pointer=0x%1 pen=0x%2 mask=0x%3 change=%4 · HID %5")
-            .arg(info.pointerFlags, 0, 16).arg(pen.penFlags, 0, 16).arg(pen.penMask, 0, 16)
-            .arg(info.ButtonChangeType).arg(switches.trace);
-        auto &previous = traceFrames[info.pointerId];
-        const auto deltaMs = info.dwTime - previous.sampleTime;
-        const auto delta = position - previous.position;
-        const auto distance = qRound(std::hypot(delta.x(), delta.y()));
-        const bool displaced = contact && previous.contact && deltaMs > 0 && deltaMs <= 18 && distance >= 96;
-        const auto fingerprint = state + (switches.pressure.value_or(0) > 0 ? QLatin1Char('+') : QLatin1Char('0'));
-        if (message != WM_POINTERUPDATE || previous.state != fingerprint
-            || info.dwTime - previous.loggedTime >= 350 || displaced) {
-            previous.state = fingerprint;
-            previous.loggedTime = info.dwTime;
-            const auto queuedMs = std::max<LONG>(0, static_cast<LONG>(receivedAt - info.dwTime));
-            const auto movement = displaced ? uiText(" · 相邻样本位移 %1 px／%2 ms").arg(distance).arg(deltaMs) : QString{};
-            report(QStringLiteral("笔#%1 %2 · 帧 %3 · 压力 %4 · %5 · 原始压力 %6 · 屏幕像素 (%7, %8)"
-                                  " · 合并帧 %9 · 消息延迟 %10 ms%11")
-                       .arg(info.pointerId).arg(pointerMessageName(message)).arg(info.frameId)
-                       .arg(pen.penMask & PEN_MASK_PRESSURE ? QString::number(pen.pressure) : uiText("无"))
-                       .arg(state)
-                       .arg(switches.reportedPressure ? QString::number(*switches.reportedPressure) : uiText("无"))
-                       .arg(position.x()).arg(position.y()).arg(info.historyCount)
-                       .arg(queuedMs).arg(movement));
-        }
-        previous.position = position;
-        previous.sampleTime = info.dwTime;
-        previous.contact = contact;
     }
 };
 
@@ -295,40 +196,12 @@ PenInput::~PenInput()
     QCoreApplication::instance()->removeNativeEventFilter(this);
 }
 
-void PenInput::setDiagnosticHandler(DiagnosticHandler handler)
-{
-    diagnostic_ = std::move(handler);
-    nativeData_->clearFrames();
-}
-
-void PenInput::recordCanvasDiagnostic(const QString &line) const
-{
-    if (!diagnostic_)
-        return;
-    CURSORINFO cursor{};
-    cursor.cbSize = sizeof(cursor);
-    if (GetCursorInfo(&cursor)) {
-        DWORD owner = 0;
-        if (const auto window = WindowFromPoint(cursor.ptScreenPos))
-            GetWindowThreadProcessId(window, &owner);
-        diagnostic_(line + uiText(" · 系统光标屏幕坐标 (%1, %2) · 状态 0x%3 · 系统箭头 %4 · 光标在本程序上 %5")
-                                .arg(cursor.ptScreenPos.x).arg(cursor.ptScreenPos.y).arg(cursor.flags, 0, 16)
-                                .arg(cursor.hCursor == LoadCursorW(nullptr, IDC_ARROW)).arg(owner == GetCurrentProcessId()));
-    } else {
-        diagnostic_(line + uiText(" · 系统光标不可查询"));
-    }
-}
-
-void PenInput::attach(QWidget &surface, Handler handler, DiagnosticHandler diagnostic, bool drawOwnCursor,
+void PenInput::attach(QWidget &surface, Handler handler, bool drawOwnCursor,
                       std::function<void()> dismissPopupOnExternalPenPress)
 {
     detach(surface);
     const auto id = static_cast<quintptr>(surface.winId());
-    if (diagnostic) {
-        nativeData_->clearFrames();
-        nativeData_->properties.clear();
-    }
-    targets_.insert(id, {&surface, std::move(handler), std::move(diagnostic), std::move(dismissPopupOnExternalPenPress)});
+    targets_.insert(id, {&surface, std::move(handler), std::move(dismissPopupOnExternalPenPress)});
     const auto window = reinterpret_cast<HWND>(id);
     RegisterPointerDeviceNotifications(window, FALSE);
     if (drawOwnCursor) {
@@ -364,7 +237,6 @@ void PenInput::cancelWindow(quintptr window)
         auto sample = it->sample;
         sample.phase = PenPhase::Cancel;
         sample.signalsHeld = 0;
-        nativeData_->traceFrames.remove(it.key());
         it = pointers_.erase(it);
         if (target.surface)
             target.handler(sample);
@@ -382,7 +254,6 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
     if (attached == targets_.end() || !attached->surface)
         return false;
     const auto target = *attached;
-    const auto report = target.diagnostic ? target.diagnostic : diagnostic_;
 
     // Qt's Win32 dispatcher also calls this filter for queued messages without a result slot.
     const auto consume = [result] {
@@ -427,16 +298,6 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
             // Remember the press even when the pen reports its side key released before the mouse release arrives.
             sideKeyRight = std::exchange(attached->suppressRightRelease, false);
         }
-        if (report && (!result || promoted || sideKeyRight)
-            && (msg.message == WM_RBUTTONDOWN || msg.message == WM_RBUTTONUP
-                || msg.message == WM_XBUTTONDOWN || msg.message == WM_XBUTTONUP)) {
-            QString source = uiText("未标记为笔");
-            if (promoted)
-                source = uiText("系统标记为由笔合成");
-            else if (sideKeyRight)
-                source = uiText("已拦截侧键兼容右击");
-            report(uiText("窗口鼠标消息 0x%1 · %2").arg(msg.message, 0, 16).arg(source));
-        }
         if (promoted || sideKeyRight)
             return consume();
     }
@@ -452,10 +313,6 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
         const bool capturedContact = msg.message == WM_POINTERLEAVE && state.contact;
         if (state.window != window || capturedContact)
             return false;
-        if (report) {
-            nativeData_->traceFrames.remove(id);
-            report(uiText("笔#%1 %2").arg(id).arg(pointerMessageName(msg.message)));
-        }
         pointers_.remove(id);
         state.sample.phase = PenPhase::Cancel;
         state.sample.signalsHeld = 0;
@@ -469,11 +326,7 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
 
     POINTER_PEN_INFO current{};
     if (!GetPointerPenInfo(id, &current)) {
-        if (report)
-            report(uiText("笔#%1 %2 · GetPointerPenInfo 失败（%3）")
-                .arg(id).arg(pointerMessageName(msg.message)).arg(GetLastError()));
         if (state.window == window) {
-            nativeData_->traceFrames.remove(id);
             pointers_.remove(id);
             state.sample.phase = PenPhase::Cancel;
             state.sample.signalsHeld = 0;
@@ -498,10 +351,8 @@ bool PenInput::nativeEventFilter(const QByteArray &eventType, void *message, qin
     if (history.empty())
         history.push_back(current);
 
-    const auto raw = nativeData_->read(current, report);
+    const auto raw = nativeData_->read(current);
     const auto receivedAt = GetTickCount();
-    if (report)
-        nativeData_->tracePen(msg.message, current, raw, receivedAt, report);
 
     for (auto it = history.rbegin(); it != history.rend(); ++it) {
         const auto &info = it->pointerInfo;

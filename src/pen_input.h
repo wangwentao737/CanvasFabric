@@ -48,17 +48,13 @@ int comparePenFrames(quint64 performance, quint32 frame, quint64 previousPerform
 class PenInput final : public QAbstractNativeEventFilter {
 public:
     using Handler = std::function<void(const PenSample &)>;
-    using DiagnosticHandler = std::function<void(const QString &)>;
 
     PenInput();
     ~PenInput() override;
 
-    void attach(QWidget &surface, Handler handler, DiagnosticHandler diagnostic = {}, bool drawOwnCursor = false,
+    void attach(QWidget &surface, Handler handler, bool drawOwnCursor = false,
                 std::function<void()> dismissPopupOnExternalPenPress = {});
     void detach(QWidget &surface);
-    void setDiagnosticHandler(DiagnosticHandler handler);
-    bool diagnosticsEnabled() const { return bool(diagnostic_); }
-    void recordCanvasDiagnostic(const QString &line) const;
     bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override;
 
 private:
@@ -67,7 +63,6 @@ private:
     struct Target {
         QPointer<QWidget> surface;
         Handler handler;
-        DiagnosticHandler diagnostic;
         std::function<void()> dismissPopupOnExternalPenPress;
         bool suppressRightRelease = false;
     };
@@ -85,7 +80,6 @@ private:
 
     struct NativePointerData;
     std::unique_ptr<NativePointerData> nativeData_;
-    DiagnosticHandler diagnostic_;
     QHash<quintptr, Target> targets_;
     QHash<quint32, PointerState> pointers_;
     QHash<quintptr, std::pair<QString, QString>> devices_;

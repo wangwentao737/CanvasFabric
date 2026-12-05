@@ -53,6 +53,39 @@ public:
         return true;
     }
 
+    static bool pannedAndZoomedInkMatchesAFullRedraw(PenInput &pen)
+    {
+        BoardCanvas canvas(pen);
+        canvas.resize(640, 360);
+        BoardDocument initial;
+        initial.pages[0].size = canvas.size();
+        BoardObject line;
+        line.color.setAlpha(150);
+        line.points = {{QPointF(-50, 200), 0.3}, {QPointF(150, 110), 0.7},
+                       {QPointF(450, 290), 0.2}, {QPointF(730, 75), 0.9}};
+        initial.pages[0].objects = {line};
+        canvas.setDocument(initial);
+        canvas.show();
+        const auto before = canvas.grab().toImage();
+        QTest::mousePress(&canvas, Qt::MiddleButton, {}, QPoint(300, 160));
+        QTest::mouseRelease(&canvas, Qt::MiddleButton, {}, QPoint(361, 201));
+        const auto panned = canvas.grab().toImage();
+        canvas.inkLayer_ = {};
+        if (panned == before || panned != canvas.grab().toImage())
+            return false;
+
+        const auto pannedView = canvas.inkLayerView_;
+        canvas.zoomAt({290, 140}, 1.25);
+        const auto preview = canvas.grab().toImage();
+        if (preview == panned || canvas.inkLayerView_ != pannedView)
+            return false;
+        if (!QTest::qWaitFor([&] { return canvas.inkLayerView_ == canvas.transform(); }, 600))
+            return false;
+        const auto zoomed = canvas.grab().toImage();
+        canvas.inkLayer_ = {};
+        return zoomed == canvas.grab().toImage() && !canvas.canUndo();
+    }
+
     static bool textCanBeEnteredEditedAndExported(PenInput &pen)
     {
         const auto settle = [] {
@@ -573,7 +606,7 @@ public:
         canvas.onPen(sample);
         if (canvas.penPointer_ != 0)
             return false;
-        sample.rawPressure = 3.0 / 8191;
+        sample.rawPressure = 2.0 / 8191;
         canvas.onPen(sample);
         sample.historical = true;
         sample.rawPressure = std::nullopt;
@@ -583,7 +616,7 @@ public:
             return false;
 
         sample.historical = false;
-        sample.rawPressure = 3.0 / 8191;
+        sample.rawPressure = 2.0 / 8191;
         sample.local = {300, 173};
         canvas.onPen(sample);
         sample.rawPressure = 0;
@@ -594,6 +627,20 @@ public:
         canvas.undo();
         if (canvas.page().objects.size() != 1 || canvas.page().objects.first().id != line.id || canvas.canUndo())
             return false;
+
+        for (const auto raw : {std::optional<qreal>{}, std::optional<qreal>{1.0 / 8191}}) {
+            sample.rawPressure = raw;
+            sample.pressure = 1.0 / 1024;
+            canvas.onPen(sample);
+            if (canvas.penPointer_ != sample.pointer)
+                return false;
+            sample.rawPressure = raw ? std::optional<qreal>{0} : std::nullopt;
+            sample.pressure = 0;
+            canvas.onPen(sample);
+            if (canvas.penPointer_ != 0 || canvas.page().objects.size() != 2 || !canvas.canUndo())
+                return false;
+            canvas.undo();
+        }
 
         sample.signalsHeld = 0;
         canvas.onPen(sample);
@@ -1054,6 +1101,7 @@ int main(int argc, char **argv)
     const bool laserSideErasePassed = BoardEditingTest::desktopSideEraserClearsLaserWithoutErasingInk(pen);
     const bool selectionPointerPassed = BoardEditingTest::selectionCommandsKeepPenVisible(pen);
     const bool mousePanPassed = BoardEditingTest::middleMousePansOnlyWhiteboard(pen);
+    const bool viewRenderPassed = BoardEditingTest::pannedAndZoomedInkMatchesAFullRedraw(pen);
     const bool textPassed = BoardEditingTest::textCanBeEnteredEditedAndExported(pen);
     const bool textBoxPassed = BoardEditingTest::textBoxDragAndFormatting(pen);
     if (!lassoPassed)
@@ -1071,7 +1119,7 @@ int main(int argc, char **argv)
     if (!keyReleasePassed)
         qCritical("Releasing the eraser key during light contact did not preserve the rest of the gesture.");
     if (!queuedHoverPassed)
-        qCritical("A historical hover without raw pressure ended the active light erase.");
+        qCritical("Light side erasing missed valid pressure, started on hover noise, or ended on a historical hover.");
     if (!sideTakeoverPassed)
         qCritical("The side eraser failed to take over or reengage during the same pen contact.");
     if (!longStrokePassed)
@@ -1090,11 +1138,14 @@ int main(int argc, char **argv)
         qCritical("The pen marker or button hover failed on the selection commands in whiteboard or annotation mode.");
     if (!mousePanPassed)
         qCritical("Middle-mouse dragging did not pan the whiteboard without editing or panned desktop annotations.");
+    if (!viewRenderPassed)
+        qCritical("The panned or settled zoom ink differed from a full redraw, or no zoom preview was shown.");
     if (!textPassed)
         qCritical("Text entry, editing, history, serialization, erasing or export failed.");
     if (!textBoxPassed)
         qCritical("Dragged text boxes or editable text formatting failed.");
     return lassoPassed && eraserPassed && intermittentSidePassed && recordedEraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
         && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed && sideLassoPreviewPassed
-        && laserFadePassed && laserSideErasePassed && selectionPointerPassed && mousePanPassed && textPassed && textBoxPassed ? 0 : 1;
+        && laserFadePassed && laserSideErasePassed && selectionPointerPassed && mousePanPassed && viewRenderPassed
+        && textPassed && textBoxPassed ? 0 : 1;
 }

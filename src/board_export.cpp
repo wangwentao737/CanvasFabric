@@ -191,6 +191,13 @@ private:
 
 } // namespace
 
+QString chooseExportPath(QWidget *parent, const QString &title, const QString &extension)
+{
+    return chooseCanvasFile(parent, title, QStringLiteral("CanvasFabric.%1").arg(extension),
+                            QStringLiteral("%1 (*.%2)").arg(extension.toUpper(), extension),
+                            QFileDialog::AcceptSave, extension);
+}
+
 void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
                      std::function<QImage()> captureBackground)
 {
@@ -305,12 +312,9 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     QObject::connect(color, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        auto path = chooseCanvasFile(&dialog, uiText("保存单页 PDF"), QStringLiteral("CanvasFabric.pdf"),
-                                     QStringLiteral("PDF (*.pdf)"), QFileDialog::AcceptSave, QStringLiteral("pdf"));
+        const auto path = chooseExportPath(&dialog, uiText("保存单页 PDF"), QStringLiteral("pdf"));
         if (path.isEmpty())
             return;
-        if (!path.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive))
-            path += QStringLiteral(".pdf");
         QString error;
         if (saveSinglePdf(path, output, error))
             dialog.accept();

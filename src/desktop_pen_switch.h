@@ -2,7 +2,6 @@
 
 #include <QObject>
 #include <QPoint>
-#include <QString>
 #include <memory>
 #include <functional>
 #include <optional>
@@ -25,7 +24,6 @@ public:
     void stop();
     bool active() const;
     void setOverlay(HWND window, bool penSelected);
-    void setRawDiagnostic(std::function<void(const QString &)> report);
     void receiveRawInput(HRAWINPUT handle);
     void forgetDevice(HANDLE handle);
     void penOnToolbar(HWND toolbar, const PenSample &sample);
@@ -45,7 +43,6 @@ private:
     void handleDigitizerSample(HANDLE device, const DigitizerSample &sample, const DigitizerSample *before);
 
     SwitchTool switchTool_;
-    std::function<void(const QString &)> rawDiagnostic_;
     std::unique_ptr<State> state_;
 };
 

@@ -41,12 +41,12 @@ public:
         popup_->setObjectName(QStringLiteral("canvasChoicePopup"));
         popup_->setAttribute(Qt::WA_TranslucentBackground);
         popup_->setStyleSheet(QStringLiteral(
-            "QFrame#canvasChoicePopup { background: #fbfdff; border: 1px solid #bdcfe4; border-radius: 15px; padding: 5px; }"
-            "QListView#canvasChoices { background: transparent; color: #213d5b; border: none; outline: none; }"
+            "QFrame#canvasChoicePopup { background: #f9fefb; border: 1px solid #a8c9be; border-radius: 15px; padding: 5px; }"
+            "QListView#canvasChoices { background: transparent; color: #25403b; border: none; outline: none; }"
             "QListView#canvasChoices::item { min-height: 31px; padding: 4px 9px; margin: 1px 2px; "
                 "border: 1px solid transparent; border-radius: 9px; }"
             "QListView#canvasChoices::item:hover, QListView#canvasChoices::item:selected { "
-                "color: #124d86; background: #dcecff; border-color: #c0d6ef; }"));
+                "color: #185d4c; background: #d4ede2; border-color: #a8cdbf; }"));
         popup_->installEventFilter(this);
     }
 
@@ -68,7 +68,7 @@ protected:
         const QPointF chevron[] = {middle + QPointF(-3.5, -1.5), middle + QPointF(0, 2), middle + QPointF(3.5, -1.5)};
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QPen(isEnabled() ? QColor(57, 90, 124) : QColor(124, 142, 161), 1.6, Qt::SolidLine, Qt::RoundCap));
+        painter.setPen(QPen(isEnabled() ? QColor(42, 95, 81) : QColor(109, 126, 121), 1.6, Qt::SolidLine, Qt::RoundCap));
         painter.drawPolyline(chevron, 3);
     }
 
@@ -91,34 +91,33 @@ private:
 inline void styleCanvasDialog(QDialog &dialog, QSize size = {})
 {
     dialog.setStyleSheet(QStringLiteral(
-        "QDialog { background: #f3f7fb; color: #243d58; }"
-        "QFrame#dialogCard { background: rgba(255,255,255,234); border: 1px solid #d7e4f0; border-radius: 17px; }"
-        "QLabel { color: #243d58; }"
-        "QLabel#dialogTitle { font-size: 20px; font-weight: 600; color: #182f49; }"
-        "QLabel#dialogSection { font-weight: 600; color: #1f3b58; }"
-        "QLabel#dialogHint { color: #526b84; }"
-        "QPushButton, QToolButton { color: #243d58; background: #ffffff; border: 1px solid #cbdced; "
+        "QDialog { background: #f1f7f4; color: #25403b; }"
+        "QFrame#dialogCard { background: rgba(255,255,255,234); border: 1px solid #d1e4dc; border-radius: 17px; }"
+        "QLabel { color: #25403b; }"
+        "QLabel#dialogTitle { font-size: 20px; font-weight: 600; color: #193c34; }"
+        "QLabel#dialogSection { font-weight: 600; color: #244c42; }"
+        "QLabel#dialogHint { color: #506b63; }"
+        "QPushButton, QToolButton { color: #25403b; background: #ffffff; border: 1px solid #c4dbd2; "
             "border-radius: 10px; }"
         "QPushButton { padding: 7px 13px; }"
         "QToolButton { padding: 4px; }"
-        "QFileDialog QToolButton { padding: 2px; border-radius: 7px; }"
-        "QPushButton:hover, QToolButton:hover { background: #edf5ff; border-color: #a7c4e4; }"
-        "QPushButton:pressed, QToolButton:pressed { background: #dbeaff; }"
-        "QPushButton:default, QToolButton:checked { color: #154c83; background: #e1efff; border-color: #86acd5; }"
-        "QPushButton:disabled, QToolButton:disabled { color: #748499; background: #eef3f8; border-color: #dae4ef; }"
+        "QPushButton:hover, QToolButton:hover { background: #e9f5ef; border-color: #a1c9bb; }"
+        "QPushButton:pressed, QToolButton:pressed { background: #d4ebe0; }"
+        "QPushButton:default, QToolButton:checked { color: #185d4c; background: #d9eee4; border-color: #90bfb0; }"
+        "QPushButton:disabled, QToolButton:disabled { color: #70817a; background: #ecf3ef; border-color: #d6e4de; }"
         "QToolButton#backgroundChoice { border-radius: 14px; padding: 7px; }"
-        "QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { color: #243d58; background: white; "
-            "border: 1px solid #cbdced; border-radius: 10px; padding: 6px 8px; "
-            "selection-background-color: #dbeaff; selection-color: #183f67; }"
+        "QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { color: #25403b; background: white; "
+            "border: 1px solid #c4dbd2; border-radius: 10px; padding: 6px 8px; "
+            "selection-background-color: #d4ebe0; selection-color: #1a5144; }"
         "QSpinBox QLineEdit, QDoubleSpinBox QLineEdit { border: none; background: transparent; padding: 0; }"
-        "QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: #75a7d7; }"
-        "QComboBox QAbstractItemView { background: white; color: #243d58; border-radius: 11px; selection-background-color: #deedff; }"
-        "QTreeView, QListView { background: white; alternate-background-color: #f6f9fc; color: #243d58; "
-            "border: 1px solid #d9e5f1; border-radius: 11px; selection-background-color: #deedff; selection-color: #183f67; }"
-        "QHeaderView::section { background: #edf3f9; color: #3f5974; border: 0; padding: 6px 8px; }"
-        "QSlider::groove:horizontal { background: #dce8f4; border-radius: 3px; height: 6px; }"
-        "QSlider::sub-page:horizontal { background: #92bce8; border-radius: 3px; }"
-        "QSlider::handle:horizontal { background: #ffffff; border: 1px solid #6c9ccc; border-radius: 8px; "
+        "QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: #69ad99; }"
+        "QComboBox QAbstractItemView { background: white; color: #25403b; border-radius: 11px; selection-background-color: #d9eee3; }"
+        "QTreeView, QListView { background: white; alternate-background-color: #f4f9f6; color: #25403b; "
+            "border: 1px solid #d1e4dc; border-radius: 11px; selection-background-color: #d9eee3; selection-color: #1a5144; }"
+        "QHeaderView::section { background: #eaf3ee; color: #48615b; border: 0; padding: 6px 8px; }"
+        "QSlider::groove:horizontal { background: #d4e6dd; border-radius: 3px; height: 6px; }"
+        "QSlider::sub-page:horizontal { background: #89bdad; border-radius: 3px; }"
+        "QSlider::handle:horizontal { background: #ffffff; border: 1px solid #6aab98; border-radius: 8px; "
             "width: 16px; margin: -5px 0; }"));
     if (size.isValid())
         dialog.resize(size);
@@ -145,25 +144,17 @@ inline QString chooseCanvasFile(QWidget *parent, const QString &title, const QSt
                                 const QString &filter, QFileDialog::AcceptMode mode, const QString &suffix = {})
 {
     QFileDialog dialog(parent);
-    dialog.setOption(QFileDialog::DontUseNativeDialog);
     dialog.setWindowTitle(title);
     dialog.setAcceptMode(mode);
     dialog.setFileMode(mode == QFileDialog::AcceptSave ? QFileDialog::AnyFile : QFileDialog::ExistingFile);
     dialog.setDefaultSuffix(suffix);
     dialog.setNameFilter(filter);
-    dialog.setViewMode(QFileDialog::Detail);
-    dialog.setLabelText(QFileDialog::LookIn, uiText("位置"));
-    dialog.setLabelText(QFileDialog::FileName, uiText("文件名"));
-    dialog.setLabelText(QFileDialog::FileType, uiText("文件类型"));
-    dialog.setLabelText(QFileDialog::Accept, mode == QFileDialog::AcceptSave ? uiText("保存") : uiText("打开"));
-    dialog.setLabelText(QFileDialog::Reject, uiText("取消"));
     if (!suggested.isEmpty()) {
         const QFileInfo file(suggested);
         if (file.isAbsolute())
             dialog.setDirectory(file.absolutePath());
         dialog.selectFile(file.fileName());
     }
-    styleCanvasDialog(dialog, QSize(760, 500));
     if (dialog.exec() != QDialog::Accepted)
         return {};
     return dialog.selectedFiles().value(0);

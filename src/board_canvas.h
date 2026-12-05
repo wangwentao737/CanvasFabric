@@ -71,6 +71,7 @@ public:
     void setPressureCurve(qreal exponent);
     void setEraserRadius(qreal radius);
     void setSwatch(const QColor &color);
+    void setBrushColor(const QColor &color) { color_ = color; }
     void setLaserColor(const QColor &color);
     void setBackground(const QColor &color);
     void setPageIndex(int index);
@@ -159,7 +160,6 @@ private:
         QList<QPointF> eraseTrace;
         QImage eraseLayer;
         QTransform eraseLayerView;
-        QHash<QUuid, QPainterPath> wholeEraseOutlines;
         qreal eraseRadius = 0;
         bool eraseChanged = false;
         bool textDragging = false;
@@ -183,18 +183,9 @@ private:
         qreal distance = 0;
     };
 
-    struct PenTraceFrame {
-        quint32 pointer;
-        quint32 timeMs;
-        quint32 signalsHeld;
-        PenPhase phase;
-        Tool tool;
-    };
-
     void onPen(const PenSample &sample, bool fromToolbar = false);
     void processPen(const PenSample &sample, bool fromToolbar);
     void resolveSideRelease(bool stillHeld);
-    void tracePenRoute(const PenSample &sample, PenPhase phase, QPointF position, Tool tool, QStringView route);
     PenPhase eraserPhase(const PenSample &sample, Tool tool, bool eraserPressed, bool sideEraser);
     QPushButton *selectionButtonAt(QPointF local) const;
     void setPenCursor(QPointF position, Tool tool);
@@ -231,7 +222,7 @@ private:
     QTransform transform() const;
     QPointF modelPosition(QPointF local) const;
     QPainterPath marquee(const Gesture &gesture) const;
-    QRectF visibleSelection() const;
+    QRectF visibleSelection();
     QList<BoardObject> selectedObjects() const;
     void placeSelectionBar();
 
@@ -261,12 +252,13 @@ private:
     QImage inkLayer_;
     QTransform inkLayerView_;
     QUuid inkLayerPage_;
+    BoardGeometryCache inkGeometry_;
+    QTimer zoomPreviewTimer_;
     Gesture gesture_;
     TouchState touch_;
     quint32 penPointer_ = 0;
     bool lightEraseContact_ = false;
     std::optional<quint32> lightEraseAwaitingRelease_;
-    std::optional<PenTraceFrame> lastPenTrace_;
     QTimer sideReleaseTimer_;
     QList<PendingPenSample> pendingSideSamples_;
     quint32 pendingSideMask_ = 0;

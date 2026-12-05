@@ -441,6 +441,52 @@ void BoardObject::transform(qreal scale, QPointF anchor, QPointF offset)
     }
 }
 
+BoardGeometryCache::Entry *BoardGeometryCache::entry(const BoardObject &object)
+{
+    auto *cached = entries_.object(object.id);
+    if (cached) {
+        const auto &original = cached->object;
+        // Retaining the implicitly shared points lets edited copies detach, even when they keep the same ID.
+        if (original.kind == object.kind && original.points.size() == object.points.size()
+            && original.points.constData() == object.points.constData()
+            && original.brush.minimumWidth == object.brush.minimumWidth
+            && original.brush.maximumWidth == object.brush.maximumWidth
+            && original.brush.pressureExponent == object.brush.pressureExponent
+            && original.text == object.text && original.textSize == object.textSize && original.textBox == object.textBox
+            && original.textBold == object.textBold && original.textItalic == object.textItalic
+            && original.textUnderline == object.textUnderline)
+            return cached;
+    }
+    const auto cost = 8 + object.points.size() + 5 * object.text.size();
+    if (cost > entries_.maxCost())
+        return nullptr;
+    auto *updated = new Entry{object, {}, std::nullopt};
+    if (object.kind == ObjectKind::Text) {
+        updated->outline = object.outline();
+        updated->bounds = updated->outline->boundingRect();
+    } else {
+        updated->bounds = object.approximateBounds();
+    }
+    return entries_.insert(object.id, updated, cost) ? updated : nullptr;
+}
+
+QRectF BoardGeometryCache::bounds(const BoardObject &object)
+{
+    if (auto *cached = entry(object))
+        return cached->bounds;
+    return object.approximateBounds();
+}
+
+QPainterPath BoardGeometryCache::outline(const BoardObject &object)
+{
+    if (auto *cached = entry(object)) {
+        if (!cached->outline)
+            cached->outline = object.outline();
+        return *cached->outline;
+    }
+    return object.outline();
+}
+
 const BoardDocument &BoardHistory::document() const { return current_.document; }
 bool BoardHistory::canUndo() const { return !undo_.isEmpty(); }
 bool BoardHistory::canRedo() const { return !redo_.isEmpty(); }
@@ -514,7 +560,7 @@ QRectF pageBounds(const BoardPage &page)
 }
 
 bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal radius, bool wholeObject,
-                  QRectF *changedBounds)
+                  QRectF *changedBounds, BoardGeometryCache *geometry)
 {
     const EraserSweep sweep{from, to, radius};
     std::optional<QPainterPath> outlineOfSweep;
@@ -523,13 +569,13 @@ bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal r
     for (qsizetype index = objects.size(); index > 0;) {
         --index;
         const auto &object = std::as_const(objects).at(index);
-        const auto objectBounds = object.approximateBounds();
+        const auto objectBounds = geometry ? geometry->bounds(object) : object.approximateBounds();
         if (!bounds.intersects(objectBounds))
             continue;
         if (wholeObject || object.kind == ObjectKind::Text) {
             if (!outlineOfSweep)
                 outlineOfSweep = inkOutline({{from, {}}, {to, {}}}, {2 * radius, 2 * radius, 1});
-            const auto outline = object.outline();
+            const auto outline = geometry ? geometry->outline(object) : object.outline();
             if (outlineOfSweep->intersects(outline)) {
                 if (changedBounds)
                     *changedBounds = changedBounds->united(outline.boundingRect());
@@ -566,7 +612,7 @@ bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal r
 }
 
 bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qreal radius,
-                    QList<QRectF> *changedBounds)
+                    QList<QRectF> *changedBounds, BoardGeometryCache *geometry)
 {
     if (path.isEmpty())
         return false;
@@ -589,7 +635,7 @@ bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qre
     QList<BoardObject> result;
     result.reserve(objects.size());
     for (const auto &object : std::as_const(objects)) {
-        const auto bounds = object.approximateBounds();
+        const auto bounds = geometry ? geometry->bounds(object) : object.approximateBounds();
         if (!bounds.intersects(totalBounds)) {
             result.append(object);
             continue;

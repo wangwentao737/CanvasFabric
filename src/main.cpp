@@ -11,9 +11,6 @@
 #include <QActionGroup>
 #include <QButtonGroup>
 #include <QCloseEvent>
-#include <QDateTime>
-#include <QDir>
-#include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
@@ -29,10 +26,10 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
-#include <QSaveFile>
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QScopedValueRollback>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QShortcut>
@@ -41,6 +38,7 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QStyleOptionSlider>
+#include <QStylePainter>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -60,78 +58,73 @@ namespace canvasfabric {
 namespace {
 
 constexpr int RestoreCursorHotkey = 11;
-constexpr int ToolMenuRadius = 17;
-constexpr int MenuGap = 6;
-constexpr int PenTraceDurationMs = 30000;
-constexpr qsizetype PenTraceLineLimit = 6000;
-QString startPenTraceText() { return uiText("记录笔输入（30 秒）"); }
+constexpr int ToolMenuRadius = 16;
+constexpr int MenuGap = 8;
+constexpr int ShelfBottomInset = 18;
 const QColor WhiteBoard(252, 253, 252);
 const QColor BlackBoard(23, 30, 33);
 const QString ShelfStyle = QStringLiteral(
-    "QLabel { color: #2a425b; }"
-    "QToolButton, QLabel#shelfGrip, QLabel#shelfStatus { color: #263f5a; "
-        "background: rgba(255,255,255,174); border: 1px solid rgba(129,151,176,100); border-radius: 12px; }"
-    "QFrame#shelf[singleDock=\"true\"] QToolButton, QFrame#shelf[singleDock=\"true\"] QLabel#shelfGrip, "
-        "QFrame#shelf[singleDock=\"true\"] QLabel#shelfStatus { background: transparent; border-color: transparent; }"
-    "QToolButton { padding: 4px; }"
-    "QToolButton:hover, QFrame#shelf[singleDock=\"true\"] QToolButton:hover "
-        "{ background: rgba(235,244,255,192); border-color: #c9daf0; }"
-    "QToolButton:checked, QFrame#shelf[singleDock=\"true\"] QToolButton:checked "
-        "{ color: #125182; background: rgba(213,233,254,195); border-color: #9bbfe7; font-weight: 600; }"
-    "QToolButton:pressed, QFrame#shelf[singleDock=\"true\"] QToolButton:pressed "
-        "{ background: rgba(210,229,251,210); border-color: #8eb6df; }"
-    "QToolButton:disabled, QFrame#shelf[singleDock=\"true\"] QToolButton:disabled { color: #738297; }"
-    "QToolButton#shelfExit { color: #9c3543; }"
-    "QToolButton#shelfExit:hover, QFrame#shelf[singleDock=\"true\"] QToolButton#shelfExit:hover "
-        "{ background: rgba(255,240,241,192); border-color: #efc3c9; }"
-    "QLabel#shelfGrip { color: #6983a0; font-size: 18px; }"
-    "QLabel#shelfStatus { color: #4f6882; padding: 2px 7px; font-weight: 600; }"
-    "QToolButton::menu-indicator { image: none; }");
+    "QFrame#shelf > QToolButton { color: #243b38; background: transparent;"
+        "border: 1px solid transparent; border-radius: 12px; padding: 2px; }"
+    "QFrame#shelf > QToolButton:hover { background: rgba(224,240,234,201); border-color: #c1ded5; }"
+    "QFrame#shelf > QToolButton:checked { color: #075d4d; background: rgba(199,232,219,224); "
+        "border-color: #89c2b2; font-weight: 600; }"
+    "QFrame#shelf > QToolButton:pressed { background: rgba(183,224,208,237); border-color: #70b6a2; }"
+    "QFrame#shelf > QToolButton:disabled { color: #6b7977; }"
+    "QFrame#shelf > QToolButton#shelfExit { color: #9a4851; }"
+    "QFrame#shelf > QToolButton#shelfExit:hover { background: #f8e8ea; border-color: #e4c2c6; }"
+    "QLabel#shelfGrip { color: #466a63; background: transparent; font-size: 16px; }"
+    "QFrame#shelfDivider { background: rgba(101,147,136,107); border: none; }"
+    "QFrame#shelf > QToolButton::menu-indicator { image: none; }");
 const QString PageStyle = QStringLiteral(
-    "QFrame#pages, QFrame#documentBadge { background: rgba(255,255,255,192); "
-        "border: 1px solid #dce6f0; border-radius: 16px; }"
-    "QLabel { color: #314e6b; }"
-    "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 2px; }"
-    "QToolButton:hover { background: #eef4fc; border-color: #d6e4f3; }"
-    "QToolButton:pressed { background: #dbe9f9; }"
-    "QToolButton#appendPage { background: #eaf2ff; border-color: #d9e8fb; }"
-    "QToolButton#appendPage:hover { background: #dceaff; border-color: #b9d2f0; }");
+    "QFrame#pages, QFrame#documentBadge { background: rgba(255,255,255,204); "
+        "border: 1px solid #c9dcd6; border-radius: 15px; }"
+    "QLabel { color: #284440; }"
+    "QLabel#documentGlyph, QLabel#shelfStatus { color: #186553; background: #e6f2ed; "
+        "border-radius: 8px; font-weight: 600; }"
+    "QFrame#shelfDivider { background: #c6dad4; border: none; }"
+    "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 2px; }"
+    "QToolButton:hover { background: #e8f2ee; border-color: #c8e1d8; }"
+    "QToolButton:pressed { background: #d4eae2; }"
+    "QToolButton#appendPage { background: #dcefe6; border-color: #c4e0d4; }"
+    "QToolButton#appendPage:hover { background: #cce7dc; border-color: #9bc9ba; }");
 const QString ToolOptionsStyle = QStringLiteral(
-    "QMenu#toolOptions { background: transparent; color: #263f5a; "
-        "border: 1px solid rgba(195,211,228,211); border-radius: 17px; padding: 9px; }"
-    "QMenu#toolOptions::item { background: transparent; padding: 6px 23px 6px 13px; margin: 1px 3px; "
-        "min-width: 154px; border: 1px solid transparent; border-radius: 10px; }"
-    "QMenu#toolOptions::item:selected { color: #124c82; background: rgba(211,232,252,172); border-color: #b8d2ee; }"
-    "QMenu#toolOptions::separator { height: 1px; background: rgba(161,184,208,112); margin: 5px 11px; }"
-    "QToolButton[colorSwatch=\"true\"] { background: rgba(244,249,255,73); border: 1px solid rgba(187,207,227,160); "
-        "border-radius: 11px; padding: 3px; }"
+    "QMenu#toolOptions { background: transparent; color: #25403b; "
+        "border: 1px solid rgba(145,177,168,205); border-radius: 16px; padding: 7px; }"
+    "QMenu#toolOptions::item { background: transparent; padding: 7px 26px 7px 10px; margin: 0 1px; "
+        "min-width: 158px; border: 1px solid transparent; border-radius: 8px; }"
+    "QMenu#toolOptions::item:selected { color: #0b5a49; background: rgba(207,233,224,207); border-color: #aad2c5; }"
+    "QMenu#toolOptions::item:disabled { color: #6c7976; }"
+    "QMenu#toolOptions::separator { height: 1px; background: rgba(132,170,160,130); margin: 5px 9px; }"
+    "QFrame#inkSwatches { background: rgba(226,241,236,126); border: 1px solid rgba(154,187,178,128); border-radius: 11px; }"
+    "QToolButton[colorSwatch=\"true\"] { background: transparent; border: 1px solid transparent; "
+        "border-radius: 8px; padding: 2px; }"
     "QToolButton[colorSwatch=\"true\"]:hover, QToolButton[colorSwatch=\"true\"]:focus "
-        "{ background: rgba(225,239,255,160); border-color: #a8c5e5; }"
-    "QToolButton[colorSwatch=\"true\"]:checked { background: rgba(216,234,255,174); border: 1px solid #86b1de; }"
-    "QToolButton[colorSwatch=\"true\"]:pressed { background: rgba(203,223,247,198); }"
-    "QLabel#paletteLabel, QLabel#menuSection { color: #3d5f80; font-weight: 600; }"
-    "QLabel#menuSection { padding: 7px 13px 3px; }"
-    "QToolButton#optionEntry { text-align: left; padding: 6px 12px; color: #263f5a; "
-        "background: transparent; border: 1px solid transparent; border-radius: 10px; }"
+        "{ background: rgba(232,247,241,191); border-color: #b3d4ca; }"
+    "QToolButton[colorSwatch=\"true\"]:checked { background: rgba(255,255,255,199); border: 2px solid #58a692; }"
+    "QToolButton[colorSwatch=\"true\"]:pressed { background: #cee8de; }"
+    "QLabel#paletteLabel, QLabel#menuSection { color: #496861; font-weight: 600; }"
+    "QLabel#menuSection { padding: 4px 10px 2px; }"
+    "QToolButton#optionEntry { padding: 7px 27px 7px 14px; color: #25403b; "
+        "background: transparent; border: 1px solid transparent; border-radius: 8px; }"
     "QToolButton#optionEntry:hover, QToolButton#optionEntry:checked, QToolButton#optionEntry:focus "
-        "{ color: #124c82; background: rgba(211,232,252,172); border-color: #b8d2ee; }"
-    "QFrame#optionPanel { background: rgba(241,248,255,137); border: 1px solid #c2d5e9; border-radius: 12px; }"
-    "QFrame#optionPanel QLabel { color: #304b69; }"
-    "QFrame#optionPanel QSpinBox, QFrame#optionPanel QToolButton { color: #263f5a; padding: 4px 8px; "
-        "background: rgba(255,255,255,174); border: 1px solid #c6d8e9; border-radius: 8px; }"
+        "{ color: #0b5a49; background: rgba(207,233,224,207); border-color: #aad2c5; }"
+    "QFrame#optionPanel { background: rgba(250,255,253,181); border: 1px solid rgba(145,177,168,205); border-radius: 16px; }"
+    "QFrame#optionPanel QLabel { color: #31534b; }"
+    "QFrame#optionPanel QSpinBox, QFrame#optionPanel QToolButton { color: #25403b; padding: 4px 8px; "
+        "background: rgba(255,255,255,189); border: 1px solid #bdd8cf; border-radius: 9px; }"
+    "QFrame#optionPanel QSpinBox:focus { border-color: #68b29e; }"
     "QFrame#optionPanel QToolButton:hover, QFrame#optionPanel QToolButton:checked "
-        "{ background: #dfedfc; border-color: #a5c8ec; }"
-    "QFrame#optionPanel QToolButton#applyOption { color: white; background: #326da5; border-color: #326da5; }"
-    "QFrame#optionPanel QToolButton#applyOption:hover { background: #23588b; }"
-    "QFrame#optionPanel QSlider::groove:horizontal { background: #c4d7eb; height: 4px; border-radius: 2px; }"
-    "QFrame#optionPanel QSlider::handle:horizontal { background: #3c7ab6; border: 1px solid white; "
+        "{ background: #dcefe7; border-color: #91c5b6; }"
+    "QFrame#optionPanel QSlider::groove:horizontal { background: #c7ddd6; height: 4px; border-radius: 2px; }"
+    "QFrame#optionPanel QSlider::handle:horizontal { background: #277e68; border: 1px solid white; "
         "border-radius: 7px; width: 14px; margin: -5px 0; }");
 
 enum class ToolGroup { Draw, Erase, Select, Standalone };
 enum class ShelfSymbol {
     Board, Screen, Hand, Pen, Laser, Cursor, Eraser, PointEraser, Selection, Lasso, Line, Rectangle, Ellipse, Text,
     Undo, Redo, File, Folder, Save, SaveAs, Screenshot, Export, Trash, Clear, Settings, Exit,
-    Width, Palette, Switch, Pressure, Record, Fit, Previous, Next, Add
+    Width, Palette, Switch, Pressure, Fit, Previous, Next, Add
 };
 
 QIcon shelfIcon(ShelfSymbol symbol)
@@ -144,8 +137,8 @@ QIcon shelfIcon(ShelfSymbol symbol)
         QPainter painter(&image);
         painter.setRenderHint(QPainter::Antialiasing);
         const bool destructive = symbol == ShelfSymbol::Exit || symbol == ShelfSymbol::Clear || symbol == ShelfSymbol::Trash;
-        const QColor ink = destructive ? QColor(156, 53, 67) : QColor(36, 67, 101);
-        painter.setPen(QPen(ink, 1.65, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const QColor ink = destructive ? QColor(154, 63, 75) : QColor(34, 72, 65);
+        painter.setPen(QPen(ink, 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         const auto line = [&painter](std::initializer_list<QPointF> points) {
             painter.drawPolyline(points.begin(), static_cast<int>(points.size()));
         };
@@ -318,11 +311,6 @@ QIcon shelfIcon(ShelfSymbol symbol)
         case ShelfSymbol::Pressure:
             line({{3, 14}, {7, 14}, {10, 7}, {13, 18}, {16, 11}, {21, 11}});
             break;
-        case ShelfSymbol::Record:
-            painter.drawEllipse(QPointF(12, 12), 8, 8);
-            painter.setBrush(ink);
-            painter.drawEllipse(QPointF(12, 12), 3.2, 3.2);
-            break;
         case ShelfSymbol::Fit:
             line({{4, 9}, {4, 4}, {9, 4}});
             line({{15, 4}, {20, 4}, {20, 9}});
@@ -384,15 +372,20 @@ ToolGroup toolGroup(Tool tool)
 
 QIcon swatchIcon(const QColor &color)
 {
-    QPixmap swatch(18, 18);
-    swatch.fill(Qt::transparent);
-    QPainter painter(&swatch);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QColor(90, 107, 107));
-    painter.setBrush(color);
-    painter.drawEllipse(QRectF(2, 2, 14, 14));
-    painter.end();
-    return QIcon(swatch);
+    QIcon icon;
+    for (const qreal ratio : {1., 1.5, 2., 3.}) {
+        QPixmap swatch(qRound(24 * ratio), qRound(24 * ratio));
+        swatch.setDevicePixelRatio(ratio);
+        swatch.fill(Qt::transparent);
+        QPainter painter(&swatch);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QColor(38, 73, 63, 105));
+        painter.setBrush(color);
+        painter.drawEllipse(QRectF(2.5, 2.5, 19, 19));
+        painter.end();
+        icon.addPixmap(swatch);
+    }
+    return icon;
 }
 
 QIcon backgroundIcon(const QColor &color, qreal ratio)
@@ -502,32 +495,41 @@ QSize fitSideMenuSize(const QRect &workArea, const QRect &toolbar, const QRect &
     return best;
 }
 
-void openToolOptions(QToolButton &button, QMenu &menu)
+QRect toolMenuArea(const QToolButton &button)
+{
+    const auto *screen = button.screen();
+    if (!screen)
+        return {};
+    const auto *owner = button.window()->parentWidget();
+    return owner && owner->window()->isFullScreen() ? screen->geometry() : screen->availableGeometry();
+}
+
+QPoint toolMenuPosition(const QToolButton &button, QSize size)
 {
     const auto origin = button.mapToGlobal(QPoint());
-    const auto size = menu.sizeHint();
-    const auto *screen = button.screen();
-    if (!screen) {
-        menu.popup(origin - QPoint(0, size.height() + MenuGap));
-        return;
-    }
+    const auto available = toolMenuArea(button);
+    if (available.isEmpty())
+        return origin - QPoint(0, size.height() + MenuGap);
 
-    const auto available = screen->availableGeometry();
     const auto toolbar = globalBounds(*button.window());
     const auto space = menuSpaceAround(available, toolbar);
     const QPoint anchors[] = {
         {space[0].left(), origin.y()}, {space[1].right() - size.width() + 1, origin.y()},
-        {origin.x(), space[2].bottom() - size.height() + 1}, {origin.x(), space[3].top()}
+        {origin.x() + (button.width() - size.width()) / 2, space[2].bottom() - size.height() + 1},
+        {origin.x() + (button.width() - size.width()) / 2, space[3].top()}
     };
     for (const int side : {2, 3, 0, 1}) {
-        if (const auto position = fitMenu(space[side], size, anchors[side])) {
-            menu.popup(*position);
-            return;
-        }
+        if (const auto position = fitMenu(space[side], size, anchors[side]))
+            return *position;
     }
-    const int y = space[2].height() >= space[3].height() ? anchors[2].y() : anchors[3].y();
-    menu.popup(QPoint(qBound(available.left(), origin.x(), qMax(available.left(), available.right() - size.width() + 1)),
-                      qBound(available.top(), y, qMax(available.top(), available.bottom() - size.height() + 1))));
+    const auto anchor = space[2].height() >= space[3].height() ? anchors[2] : anchors[3];
+    return QPoint(qBound(available.left(), anchor.x(), qMax(available.left(), available.right() - size.width() + 1)),
+                  qBound(available.top(), anchor.y(), qMax(available.top(), available.bottom() - size.height() + 1)));
+}
+
+void openToolOptions(QToolButton &button, QMenu &menu)
+{
+    menu.popup(toolMenuPosition(button, menu.sizeHint()));
 }
 
 QLabel *createPenPoint(QWidget *parent, const QString &name)
@@ -617,6 +619,28 @@ private:
 
 class ShelfMenu;
 
+class PanelEntryButton final : public QToolButton {
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QStyleOptionToolButton option;
+        initStyleOption(&option);
+        option.text.clear();
+        option.icon = {};
+        QStylePainter painter(this);
+        painter.drawComplexControl(QStyle::CC_ToolButton, option);
+        const QRect iconRect(4, (height() - 16) / 2, 16, 16);
+        icon().paint(&painter, iconRect);
+        painter.setPen(isChecked() ? QColor(11, 90, 73) : QColor(37, 64, 59));
+        painter.drawText(rect().adjusted(31, 0, -25, 0), Qt::AlignVCenter | Qt::AlignLeft, text());
+        const QPointF right(width() - 15, height() / 2.0);
+        const QPointF chevron[] = {right + QPointF(-2, -3.5), right + QPointF(1.5, 0), right + QPointF(-2, 3.5)};
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(QColor(63, 114, 102), 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPolyline(chevron, std::size(chevron));
+    }
+};
+
 class SideOptionsMenu final : public QMenu {
 public:
     explicit SideOptionsMenu(ShelfMenu *root, QWidget *content);
@@ -670,7 +694,7 @@ public:
         penPoint_ = createPenPoint(this, QStringLiteral("menuPenPointer"));
         connect(this, &QMenu::aboutToShow, this, [this] {
             qApp->installEventFilter(this);
-            input_.attach(*this, [this](const PenSample &sample) { receivePen(sample); }, {}, true,
+            input_.attach(*this, [this](const PenSample &sample) { receivePen(sample); }, true,
                 [this] { QTimer::singleShot(0, this, [this] { hide(); }); });
         });
         connect(this, &QMenu::aboutToHide, this, [this] {
@@ -705,9 +729,9 @@ public:
     QWidgetAction *addPanelEntry(const QIcon &icon, const QString &title, QWidget *panel,
                                  std::function<void()> reset = {})
     {
-        auto *entry = new QToolButton;
+        auto *entry = new PanelEntryButton;
         entry->setObjectName(QStringLiteral("optionEntry"));
-        entry->setText(title + QStringLiteral("  ›"));
+        entry->setText(title);
         entry->setIcon(icon);
         entry->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         entry->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -735,7 +759,7 @@ public:
             }
             if (reset)
                 reset();
-            const auto available = opener_->screen()->availableGeometry();
+            const auto available = toolMenuArea(*opener_);
             const auto toolbar = globalBounds(*opener_->window());
             const auto root = geometry();
             const auto size = details->measurePanel();
@@ -756,7 +780,7 @@ public:
             panelEntry_ = entry;
             setActiveAction(nullptr);
             details->popup(*position);
-            input_.attach(*details, [this](const PenSample &sample) { receivePen(sample); }, {}, true,
+            input_.attach(*details, [this](const PenSample &sample) { receivePen(sample); }, true,
                 [this] { QTimer::singleShot(0, this, [this] { hide(); }); });
         });
         return row;
@@ -890,6 +914,10 @@ protected:
         if (graphicsEffect())
             setGraphicsEffect(nullptr);
         QMenu::showEvent(event);
+        QTimer::singleShot(0, this, [this] {
+            if (isVisible() && !panel_)
+                move(toolMenuPosition(*opener_, size()));
+        });
     }
 
     void paintEvent(QPaintEvent *event) override
@@ -901,12 +929,12 @@ protected:
             background.setRenderHint(QPainter::Antialiasing);
             background.setPen(Qt::NoPen);
             QLinearGradient wash(0, 0, 0, height());
-            wash.setColorAt(0, QColor(255, 255, 255, 174));
-            wash.setColorAt(1, QColor(243, 249, 255, 170));
+            wash.setColorAt(0, QColor(255, 255, 255, 175));
+            wash.setColorAt(1, QColor(241, 250, 247, 168));
             background.setBrush(wash);
             background.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), ToolMenuRadius, ToolMenuRadius);
             background.setCompositionMode(QPainter::CompositionMode_SourceOver);
-            background.setBrush(QColor(211, 231, 253, 137));
+            background.setBrush(QColor(195, 229, 216, 180));
             for (auto *action : actions()) {
                 if (!action->isVisible() || !action->isCheckable() || !action->isChecked() || action == activeAction())
                     continue;
@@ -918,7 +946,7 @@ protected:
         QMenu::paintEvent(event);
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QPen(QColor(35, 103, 168), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setPen(QPen(QColor(20, 104, 82), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         for (auto *action : actions()) {
             if (!action->isCheckable() || !action->isChecked() || !action->isVisible())
                 continue;
@@ -1091,7 +1119,7 @@ public:
                 nativePenSample(sample);
             else
                 penSample(sample, sample.local);
-        }, {}, true);
+        }, true);
     }
 
     ~FloatingShelf() override
@@ -1231,20 +1259,36 @@ protected:
     void paintEvent(QPaintEvent *event) override
     {
         QFrame::paintEvent(event);
-        if (!parentWidget())
-            return;
-
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        const auto panel = QRectF(rect()).adjusted(4.5, 3.5, -4.5, -8.5);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(25, 56, 90, 8));
-        painter.drawRoundedRect(panel.adjusted(-3, 1, 3, 6), 21, 21);
-        painter.setBrush(QColor(25, 56, 90, 13));
-        painter.drawRoundedRect(panel.adjusted(-1, 1, 1, 3), 19, 19);
-        painter.setPen(QColor(209, 223, 237));
-        painter.setBrush(QColor(255, 255, 255, 174));
-        painter.drawRoundedRect(panel, 19, 19);
+        if (parentWidget()) {
+            const auto panel = QRectF(rect()).adjusted(3.5, 2.5, -3.5, -6.5);
+            const qreal radius = collapsed_ ? 13 : 18;
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(28, 68, 59, 14));
+            painter.drawRoundedRect(panel.adjusted(-2, 1, 2, 5), radius + 2, radius + 2);
+            painter.setBrush(QColor(28, 68, 59, 19));
+            painter.drawRoundedRect(panel.adjusted(-1, 1, 1, 2), radius + 1, radius + 1);
+            QLinearGradient wash(panel.topLeft(), panel.bottomLeft());
+            wash.setColorAt(0, QColor(255, 255, 255, 198));
+            wash.setColorAt(1, QColor(245, 251, 248, 178));
+            painter.setPen(QColor(164, 196, 186, 213));
+            painter.setBrush(wash);
+            painter.drawRoundedRect(panel, radius, radius);
+        } else {
+            painter.setPen(QColor(154, 184, 175, 166));
+            painter.setBrush(QColor(252, 255, 254, 188));
+            for (auto *tile : findChildren<QToolButton *>(QString(), Qt::FindDirectChildrenOnly)) {
+                if (tile->isVisible())
+                    painter.drawRoundedRect(QRectF(tile->geometry()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+            }
+        }
+        if (dragHandle_ && dragHandle_->isVisible()) {
+            const auto handle = QRectF(dragHandle_->geometry()).adjusted(0.5, 7.5, -0.5, -7.5);
+            painter.setPen(QColor(130, 163, 154, 95));
+            painter.setBrush(QColor(226, 239, 234, 192));
+            painter.drawRoundedRect(handle, 9, 9);
+        }
     }
 
     void hideEvent(QHideEvent *event) override
@@ -1411,10 +1455,8 @@ QPoint clampShelf(QPoint point, QSize size, QRect bounds)
 struct Shelf {
     FloatingShelf *frame = nullptr;
     QBoxLayout *layout = nullptr;
-    QBoxLayout *actionsAndStatus = nullptr;
     QHBoxLayout *drawing = nullptr;
     QHBoxLayout *actions = nullptr;
-    QHBoxLayout *details = nullptr;
     QToolButton *mode = nullptr;
     QToolButton *draw = nullptr;
     QToolButton *text = nullptr;
@@ -1425,13 +1467,20 @@ struct Shelf {
     QList<QAction *> inkOptions;
     QStackedWidget *colorPalettes = nullptr;
     QAction *automatic = nullptr;
-    QAction *penTrace = nullptr;
     QToolButton *undo = nullptr;
     QToolButton *redo = nullptr;
-    QLabel *status = nullptr;
     ShelfMenu *settings = nullptr;
     QVBoxLayout *screens = nullptr;
 };
+
+void addShelfDivider(QBoxLayout &layout, QWidget *parent, int height)
+{
+    auto *divider = new QFrame(parent);
+    divider->setObjectName(QStringLiteral("shelfDivider"));
+    divider->setFixedSize(1, height);
+    divider->setAttribute(Qt::WA_TransparentForMouseEvents);
+    layout.addWidget(divider, 0, Qt::AlignVCenter);
+}
 
 class CanvasFabricWindow final : public QWidget {
 public:
@@ -1513,10 +1562,13 @@ public:
         documentBadge_->setStyleSheet(PageStyle);
         documentBadge_->setAttribute(Qt::WA_TransparentForMouseEvents);
         auto *documentRow = new QHBoxLayout(documentBadge_);
-        documentRow->setContentsMargins(12, 8, 13, 8);
-        documentRow->setSpacing(7);
+        documentRow->setContentsMargins(6, 5, 13, 5);
+        documentRow->setSpacing(8);
         auto *documentIcon = new QLabel(documentBadge_);
-        documentIcon->setPixmap(shelfIcon(ShelfSymbol::File).pixmap(QSize(19, 19), devicePixelRatioF()));
+        documentIcon->setObjectName(QStringLiteral("documentGlyph"));
+        documentIcon->setFixedSize(29, 29);
+        documentIcon->setAlignment(Qt::AlignCenter);
+        documentIcon->setPixmap(shelfIcon(ShelfSymbol::File).pixmap(QSize(17, 17), devicePixelRatioF()));
         documentRow->addWidget(documentIcon);
         documentTitle_ = new QLabel(documentBadge_);
         auto titleFont = documentTitle_->font();
@@ -1530,6 +1582,12 @@ public:
         auto *row = new QHBoxLayout(pages_);
         row->setContentsMargins(6, 5, 6, 5);
         row->setSpacing(4);
+        zoomStatus_ = new QLabel(pages_);
+        zoomStatus_->setObjectName(QStringLiteral("shelfStatus"));
+        zoomStatus_->setAlignment(Qt::AlignCenter);
+        zoomStatus_->setFixedSize(std::max(51, pages_->fontMetrics().horizontalAdvance(QStringLiteral("1000%")) + 14), 29);
+        row->addWidget(zoomStatus_);
+        addShelfDivider(*row, pages_, 19);
         const auto addPageButton = [this, row](const QString &label, const QString &hint, ShelfSymbol symbol) {
             auto *item = new QToolButton(pages_);
             item->setText(label);
@@ -1538,7 +1596,7 @@ public:
             item->setIcon(shelfIcon(symbol));
             item->setIconSize(QSize(19, 19));
             item->setToolButtonStyle(Qt::ToolButtonIconOnly);
-            item->setFixedSize(34, 33);
+            item->setFixedSize(30, 30);
             item->setFocusPolicy(Qt::NoFocus);
             row->addWidget(item);
             return item;
@@ -1558,12 +1616,7 @@ public:
         connect(new QShortcut(QKeySequence::Open, this), &QShortcut::activated, this, [this] { openProject(); });
         connect(qApp, &QGuiApplication::screenAdded, this, [this] { refreshScreens(); });
         connect(qApp, &QGuiApplication::screenRemoved, this, [this] { refreshScreens(); });
-        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
-            savePenTrace();
-            releaseDesktop();
-        });
-        penTraceTimer_.setSingleShot(true);
-        connect(&penTraceTimer_, &QTimer::timeout, this, [this] { savePenTrace(); });
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { releaseDesktop(); });
         board_->changed = [this] { updateControls(); };
         refreshScreens();
         applyBrush();
@@ -1572,8 +1625,6 @@ public:
 
     ~CanvasFabricWindow() override
     {
-        input_.setDiagnosticHandler({});
-        desktopPenSwitch_.setRawDiagnostic({});
         releaseDesktop();
         board_->changed = {};
         board_->penToolbar = {};
@@ -1607,7 +1658,6 @@ protected:
             event->ignore();
             return;
         }
-        savePenTrace();
         releaseDesktop();
         boardShelf_.frame->hide();
         event->accept();
@@ -1619,31 +1669,31 @@ private:
                                 std::span<const std::pair<QColor, QString>> colors,
                                 std::function<QColor()> selected, std::function<void(const QColor &)> choose)
     {
-        auto *panel = new QWidget;
+        auto *panel = new QFrame;
+        panel->setObjectName(QStringLiteral("inkSwatches"));
         auto *grid = new QGridLayout(panel);
-        grid->setContentsMargins(8, 3, 8, 5);
-        grid->setSpacing(5);
-        const int columns = colors.size() == 6 ? 3 : 4;
+        grid->setContentsMargins(6, 5, 6, 5);
+        grid->setSpacing(3);
+        const int columns = colors.size() == 6 ? 6 : 4;
         if (!title.isEmpty()) {
             auto *label = new QLabel(title, panel);
             label->setObjectName(QStringLiteral("paletteLabel"));
             grid->addWidget(label, 0, 0, 1, columns);
         }
         const int firstRow = grid->count();
-        const auto metrics = panel->fontMetrics();
-        const QSize swatchSize(std::max(44, metrics.horizontalAdvance(uiText("深灰")) + 12),
-                               std::max(46, metrics.height() + 27));
+        const QSize swatchSize(columns == 6 ? 32 : 40, 34);
         for (int index = 0; index < static_cast<int>(colors.size()); ++index) {
             const auto &[color, name] = colors[index];
             auto *swatch = new QToolButton(panel);
             swatch->setObjectName(objectName);
             swatch->setProperty("colorSwatch", true);
             swatch->setAccessibleName(name);
+            swatch->setToolTip(name);
             swatch->setText(name);
             swatch->setCheckable(true);
             swatch->setIcon(swatchIcon(color));
-            swatch->setIconSize(QSize(18, 18));
-            swatch->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+            swatch->setIconSize(QSize(23, 23));
+            swatch->setToolButtonStyle(Qt::ToolButtonIconOnly);
             swatch->setFixedSize(swatchSize);
             grid->addWidget(swatch, firstRow + index / columns, index % columns);
             connect(&menu, &QMenu::aboutToShow, swatch, [selected, swatch, color] {
@@ -1662,29 +1712,25 @@ private:
         Shelf shelf;
         shelf.frame = frame;
         frame->setObjectName(QStringLiteral("shelf"));
-        frame->setProperty("singleDock", !desktop);
         frame->setStyleSheet(ShelfStyle);
         auto *layout = new QBoxLayout(QBoxLayout::LeftToRight, frame);
-        layout->setContentsMargins(desktop ? QMargins() : QMargins(12, 10, 12, 14));
-        auto *actionsAndStatus = new QBoxLayout(QBoxLayout::LeftToRight);
+        layout->setContentsMargins(desktop ? QMargins(3, 4, 3, 4) : QMargins(10, 8, 10, 12));
         auto *drawing = new QHBoxLayout;
         auto *actions = new QHBoxLayout;
-        for (auto *row : std::array<QBoxLayout *, 4>{layout, actionsAndStatus, drawing, actions}) {
-            row->setSpacing(3);
+        for (auto *row : std::array<QBoxLayout *, 3>{layout, drawing, actions}) {
+            row->setSpacing(4);
             row->setAlignment(Qt::AlignLeft | Qt::AlignTop);
         }
-        layout->setSpacing(8);
-        actionsAndStatus->setSpacing(8);
-        actionsAndStatus->addLayout(actions);
+        layout->setSpacing(7);
         layout->addLayout(drawing);
-        layout->addLayout(actionsAndStatus);
+        layout->addLayout(actions);
         shelf.layout = layout;
-        shelf.actionsAndStatus = actionsAndStatus;
         shelf.drawing = drawing;
         shelf.actions = actions;
         const auto metrics = frame->fontMetrics();
-        const int tileWidth = std::max(62, metrics.horizontalAdvance(uiText("矩形框选 ▾")) + 14);
-        const int tileHeight = std::max(56, metrics.height() + 33);
+        const int toolWidth = std::max({59, metrics.horizontalAdvance(toolName(Tool::RectangleSelection) + QStringLiteral(" ▾")) + 12,
+                                        metrics.horizontalAdvance(toolName(Tool::Lasso) + QStringLiteral(" ▾")) + 12});
+        const int tileHeight = std::max(50, metrics.height() + 30);
         auto *grip = new QLabel(QStringLiteral("⠿"), frame);
         grip->setObjectName(QStringLiteral("shelfGrip"));
         grip->setAlignment(Qt::AlignCenter);
@@ -1693,23 +1739,23 @@ private:
         grip->setAttribute(Qt::WA_TransparentForMouseEvents);
         frame->setDragHandle(grip);
         frame->setAccessibleName(uiText("单击收起或展开，按住拖动工具栏"));
-        drawing->addWidget(grip);
-        const auto addButton = [frame, tileWidth, tileHeight](QHBoxLayout *row, const QString &label, ShelfSymbol symbol) {
+        drawing->addWidget(grip, 0, Qt::AlignVCenter);
+        const auto addButton = [frame, metrics, tileHeight](QHBoxLayout *row, const QString &label, ShelfSymbol symbol, int width) {
             auto *item = new QToolButton(frame);
             item->setText(label);
             item->setIcon(shelfIcon(symbol));
-            item->setIconSize(QSize(24, 24));
+            item->setIconSize(QSize(22, 22));
             item->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-            item->setFixedSize(tileWidth, tileHeight);
+            item->setFixedSize(std::max(width, metrics.horizontalAdvance(label) + 14), tileHeight);
             item->setFocusPolicy(Qt::NoFocus);
             row->addWidget(item);
             return item;
         };
-        const auto drawingButton = [drawing, &addButton](const QString &label, ShelfSymbol symbol) {
-            return addButton(drawing, label, symbol);
+        const auto drawingButton = [drawing, toolWidth, &addButton](const QString &label, ShelfSymbol symbol) {
+            return addButton(drawing, label, symbol, toolWidth);
         };
         const auto actionButton = [actions, &addButton](const QString &label, ShelfSymbol symbol) {
-            return addButton(actions, label, symbol);
+            return addButton(actions, label, symbol, 51);
         };
         const auto createMenu = [this, frame](QToolButton *button) {
             auto *menu = new ShelfMenu(input_, button);
@@ -1805,6 +1851,7 @@ private:
             shelf.cursor->setCheckable(true);
             connect(shelf.cursor, &QToolButton::clicked, this, [this] { chooseTool(Tool::Cursor); });
         }
+        addShelfDivider(*drawing, frame, 28);
         shelf.draw = drawingButton(uiText("画笔 ▾"), ShelfSymbol::Pen);
         auto *draw = toolMenu(shelf.draw, ToolGroup::Draw, {Tool::Pen, Tool::Line, Tool::Rectangle, Tool::Ellipse, Tool::Laser});
         draw->addSeparator();
@@ -1859,6 +1906,7 @@ private:
         shelf.redo = actionButton(uiText("重做"), ShelfSymbol::Redo);
         connect(shelf.undo, &QToolButton::clicked, this, [this] { canvas().undo(); });
         connect(shelf.redo, &QToolButton::clicked, this, [this] { canvas().redo(); });
+        addShelfDivider(*actions, frame, 28);
         auto *files = instantMenu(actionButton(uiText("文件 ▾"), ShelfSymbol::File));
         if (!desktop) {
             addMenuSection(*files, uiText("工程"));
@@ -1894,23 +1942,12 @@ private:
         }
         settings->addSeparator();
         addMenuSection(*settings, uiText("画笔与输入"));
-        addWidthPanel(*settings, false);
         settings->addAction(shelfIcon(ShelfSymbol::Pressure), uiText("压感试写和侧键绑定…"), this, [this] {
             if (onDesktop_)
                 chooseTool(Tool::Cursor);
             showPenSettings(input_, activeWindow(), [this] { applyBrush(); });
             canvas().resetPenState();
         });
-        shelf.penTrace = settings->addAction(shelfIcon(ShelfSymbol::Record), startPenTraceText(), this, [this] { togglePenTrace(); });
-        if (!desktop) {
-            shelf.details = new QHBoxLayout;
-            actionsAndStatus->addLayout(shelf.details);
-            shelf.status = new QLabel(frame);
-            shelf.status->setObjectName(QStringLiteral("shelfStatus"));
-            shelf.status->setAlignment(Qt::AlignCenter);
-            shelf.status->setFixedSize(std::max(60, metrics.horizontalAdvance(QStringLiteral("1000%")) + 16), tileHeight);
-            shelf.details->addWidget(shelf.status);
-        }
         auto *exit = actionButton(uiText("退出"), ShelfSymbol::Exit);
         exit->setObjectName(QStringLiteral("shelfExit"));
         connect(exit, &QToolButton::clicked, this, [this] { close(); });
@@ -1923,47 +1960,6 @@ private:
         return onDesktop_ ? *floating_ : *static_cast<FloatingShelf *>(boardShelf_.frame);
     }
     QWidget *activeWindow() { return onDesktop_ ? static_cast<QWidget *>(desktopShelf_.frame) : this; }
-
-    void togglePenTrace()
-    {
-        if (input_.diagnosticsEnabled()) {
-            savePenTrace();
-            return;
-        }
-        penTraceLines_ = {uiText("CanvasFabric 笔输入记录 · %1")
-                              .arg(QDateTime::currentDateTime().toString(Qt::ISODateWithMs))};
-        penTraceClock_.start();
-        auto append = [this](const QString &line) {
-            if (penTraceLines_.size() < PenTraceLineLimit)
-                penTraceLines_.append(QStringLiteral("%1 ms  %2").arg(penTraceClock_.elapsed()).arg(line));
-        };
-        input_.setDiagnosticHandler(append);
-        desktopPenSwitch_.setRawDiagnostic(std::move(append));
-        boardShelf_.penTrace->setText(uiText("结束记录并保存笔输入"));
-        desktopShelf_.penTrace->setText(boardShelf_.penTrace->text());
-        penTraceTimer_.start(PenTraceDurationMs);
-    }
-
-    void savePenTrace()
-    {
-        if (!input_.diagnosticsEnabled())
-            return;
-        penTraceTimer_.stop();
-        input_.setDiagnosticHandler({});
-        desktopPenSwitch_.setRawDiagnostic({});
-        boardShelf_.penTrace->setText(startPenTraceText());
-        desktopShelf_.penTrace->setText(startPenTraceText());
-        if (penTraceLines_.size() == PenTraceLineLimit)
-            penTraceLines_.append(uiText("已达到记录上限。"));
-        const auto stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
-        const auto path = QDir(QCoreApplication::applicationDirPath())
-            .filePath(uiText("CanvasFabric-笔输入-%1.txt").arg(stamp));
-        QSaveFile file(path);
-        const auto traceBytes = QByteArray("\xef\xbb\xbf") + penTraceLines_.join(QLatin1Char('\n')).toUtf8() + '\n';
-        if (!file.open(QIODevice::WriteOnly) || file.write(traceBytes) != traceBytes.size() || !file.commit())
-            QMessageBox::warning(activeWindow(), uiText("笔输入记录保存失败"), file.errorString());
-        penTraceLines_.clear();
-    }
 
     static void routePenToShelf(BoardCanvas &surface, FloatingShelf &shelf)
     {
@@ -2031,8 +2027,8 @@ private:
         }
         if (!onDesktop_) {
             const auto visibleTool = toolName(canvas().visibleTool());
-            shelf.status->setText(QStringLiteral("%1%").arg(qRound(board_->zoomPercent())));
-            shelf.status->setToolTip(visibleTool + u'\n' + canvas().pressureStatus() + uiText("\n按住鼠标中键拖动画布"));
+            zoomStatus_->setText(QStringLiteral("%1%").arg(qRound(board_->zoomPercent())));
+            zoomStatus_->setToolTip(visibleTool + u'\n' + canvas().pressureStatus() + uiText("\n按住鼠标中键拖动画布"));
             const auto count = board_->document().pages.size();
             pageNumber_->setText(QStringLiteral("%1 / %2").arg(board_->pageIndex() + 1).arg(count));
             previous_->setEnabled(board_->pageIndex() > 0);
@@ -2058,24 +2054,33 @@ private:
     void positionBoardControls()
     {
         auto *shelf = boardShelf_.frame;
+        const QRect boardBounds(mapToGlobal(QPoint()), size());
+        const auto *display = screen();
+        const auto displayBounds = display ? (isFullScreen() ? display->geometry() : display->availableGeometry())
+                                           : boardBounds;
+        const auto visible = boardBounds.intersected(displayBounds);
+        const auto area = visible.isEmpty() ? boardBounds : visible;
         if (!shelf->dragging())
-            sizeShelf(boardShelf_, width());
+            sizeShelf(boardShelf_, area.width());
         pages_->adjustSize();
-        const QRect area(mapToGlobal(QPoint()), size());
-        const QPoint defaultPoint(area.center().x() - shelf->width() / 2, area.bottom() - shelf->height() - 18);
+        const QPoint defaultPoint(area.left() + (area.width() - shelf->width()) / 2,
+                                  area.bottom() + 1 - shelf->height() - ShelfBottomInset);
         const auto wanted = boardShelfOffset_ ? mapToGlobal(*boardShelfOffset_) : defaultPoint;
         const auto topLeft = clampShelf(wanted, shelf->size(), area);
         shelf->move(topLeft);
         const int pageInset = 20;
-        const int pageBaseline = 18 + qMax(0, (shelf->height() - pages_->height()) / 2);
-        QPoint pagePosition(qMax(0, width() - pages_->width() - pageInset), qMax(0, height() - pages_->height() - pageBaseline));
+        const int pageBaseline = ShelfBottomInset + qMax(0, (shelf->height() - pages_->height()) / 2);
+        const auto visibleTop = mapFromGlobal(area.topLeft());
+        const auto visibleEnd = mapFromGlobal(area.bottomRight() + QPoint(1, 1));
+        QPoint pagePosition(qMax(visibleTop.x(), visibleEnd.x() - pages_->width() - pageInset),
+                            qMax(visibleTop.y(), visibleEnd.y() - pages_->height() - pageBaseline));
         if (QRect(mapToGlobal(pagePosition), pages_->size()).intersects(QRect(topLeft, shelf->size()))) {
             const int toolbarTop = mapFromGlobal(topLeft).y();
-            pagePosition.setY(qMax(0, toolbarTop - pages_->height() - 10));
+            pagePosition.setY(qMax(visibleTop.y(), toolbarTop - pages_->height() - 10));
         }
         pages_->move(pagePosition);
         pages_->raise();
-        documentBadge_->move(pageInset, 18);
+        documentBadge_->move(visibleTop + QPoint(pageInset, 18));
         documentBadge_->raise();
     }
 
@@ -2087,7 +2092,8 @@ private:
         const auto area = screen->availableGeometry();
         if (!floating_->dragging())
             sizeShelf(desktopShelf_, area.width());
-        const QPoint defaultPoint(area.center().x() - floating_->width() / 2, area.bottom() - floating_->height() - 18);
+        const QPoint defaultPoint(area.left() + (area.width() - floating_->width()) / 2,
+                                  area.bottom() + 1 - floating_->height() - ShelfBottomInset);
         floating_->move(clampShelf(desktopShelfPositions_.value(screen->name(), defaultPoint), floating_->size(), area));
         if (!floating_->dragging())
             floating_->raise();
@@ -2095,13 +2101,9 @@ private:
 
     static void sizeShelf(const Shelf &shelf, int availableWidth)
     {
-        const int detailsWidth = shelf.details && !shelf.details->isEmpty()
-            ? shelf.details->sizeHint().width() + shelf.actionsAndStatus->spacing() : 0;
-        const int actionsWidth = shelf.actions->sizeHint().width() + detailsWidth;
-        const int totalWidth = shelf.drawing->sizeHint().width() + actionsWidth + shelf.layout->spacing();
+        const int totalWidth = shelf.drawing->sizeHint().width() + shelf.actions->sizeHint().width() + shelf.layout->spacing();
         const auto margins = shelf.layout->contentsMargins();
         const int rowWidth = availableWidth - margins.left() - margins.right();
-        shelf.actionsAndStatus->setDirection(actionsWidth <= rowWidth ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
         shelf.layout->setDirection(totalWidth <= rowWidth ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
         shelf.layout->activate();
         shelf.frame->resize(shelf.layout->sizeHint());
@@ -2175,8 +2177,8 @@ private:
         auto *panel = new QFrame;
         panel->setObjectName(QStringLiteral("optionPanel"));
         auto *layout = new QVBoxLayout(panel);
-        layout->setContentsMargins(11, 9, 11, 9);
-        layout->setSpacing(7);
+        layout->setContentsMargins(12, 11, 12, 11);
+        layout->setSpacing(9);
         return layout;
     }
 
@@ -2192,6 +2194,7 @@ private:
         slider->setRange(minimum, maximum);
         number->setRange(minimum, maximum);
         number->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        number->setAlignment(Qt::AlignCenter);
         number->setSuffix(suffix);
         number->setMinimumWidth(suffix.isEmpty() ? 49 : 65);
         label->setBuddy(number);
@@ -2202,25 +2205,6 @@ private:
         connect(slider, &QSlider::valueChanged, number, &QSpinBox::setValue);
         connect(number, &QSpinBox::valueChanged, slider, &QSlider::setValue);
         return number;
-    }
-
-    static void addPanelButtons(QVBoxLayout &layout, ShelfMenu &menu, std::function<void()> apply)
-    {
-        auto *row = new QHBoxLayout;
-        row->addStretch();
-        auto *cancel = new QToolButton;
-        cancel->setText(uiText("取消"));
-        row->addWidget(cancel);
-        auto *confirm = new QToolButton;
-        confirm->setObjectName(QStringLiteral("applyOption"));
-        confirm->setText(uiText("应用"));
-        row->addWidget(confirm);
-        layout.addLayout(row);
-        connect(cancel, &QToolButton::clicked, &menu, [&menu] { menu.closePanel(); });
-        connect(confirm, &QToolButton::clicked, &menu, [&menu, apply = std::move(apply)] {
-            apply();
-            menu.closePanel();
-        });
     }
 
     QWidgetAction *addWidthPanel(ShelfMenu &menu, bool eraser)
@@ -2241,31 +2225,38 @@ private:
             image.fill(Qt::transparent);
             QPainter painter(&image);
             painter.setRenderHint(QPainter::Antialiasing);
-            painter.setBrush(QColor(255, 255, 255, 170));
-            painter.setPen(QColor(210, 225, 242));
-            painter.drawRoundedRect(QRectF(0.5, 0.5, width - 1, height - 1), 9, 9);
+            QLinearGradient previewFill(0, 0, 0, height);
+            previewFill.setColorAt(0, QColor(249, 255, 252));
+            previewFill.setColorAt(1, QColor(228, 243, 236, 217));
+            painter.setBrush(previewFill);
+            painter.setPen(QColor(183, 213, 203));
+            painter.drawRoundedRect(QRectF(0.5, 0.5, width - 1, height - 1), 11, 11);
             if (eraser) {
                 const qreal radius = 4 + (amount - 2) * 25.0 / 78;
-                painter.setBrush(QColor(221, 237, 255));
-                painter.setPen(QPen(QColor(77, 132, 190), 1.5));
+                painter.setBrush(QColor(198, 231, 218, 182));
+                painter.setPen(QPen(QColor(60, 137, 118), 1.5));
                 painter.drawEllipse(QPointF(width / 2, height / 2), radius, radius);
             } else {
-                painter.setPen(QPen(QColor(43, 83, 124), amount, Qt::SolidLine, Qt::RoundCap));
-                painter.drawLine(QPointF(47, height / 2), QPointF(width - 47, height / 2));
+                QPainterPath sample(QPointF(33, 36));
+                sample.cubicTo(72, 14, 101, 15, 126, 30);
+                sample.cubicTo(148, 43, 174, 37, 193, 26);
+                painter.strokePath(sample, QPen(QColor(27, 101, 84), 0.5 + amount * 0.5, Qt::SolidLine, Qt::RoundCap));
             }
             painter.end();
             preview->setPixmap(image);
         };
         connect(number, &QSpinBox::valueChanged, preview, previewValue);
-        addPanelButtons(*layout, menu, [this, number, eraser] {
-            number->interpretText();
-            if (eraser) {
-                eraserRadius_ = number->value();
-            } else {
-                brushWidth_ = number->value();
-                QSettings().setValue(QStringLiteral("brush/maximumWidth"), brushWidth_);
-            }
-            applyBrush();
+        connect(number, &QSpinBox::valueChanged, panel, [this, eraser](int value) {
+            auto &setting = eraser ? eraserRadius_ : brushWidth_;
+            if (setting == value)
+                return;
+            setting = value;
+            if (!eraser)
+                QSettings().setValue(QStringLiteral("brush/maximumWidth"), value);
+            const auto setValue = eraser ? &BoardCanvas::setEraserRadius : &BoardCanvas::setBrushWidth;
+            (board_->*setValue)(value);
+            for (const auto &entry : desktopCanvases_)
+                ((*entry.second).*setValue)(value);
         });
         const auto name = eraser ? uiText("擦除范围") : uiText("画笔粗细");
         const auto symbol = eraser ? ShelfSymbol::PointEraser : ShelfSymbol::Width;
@@ -2302,10 +2293,8 @@ private:
             grid->addWidget(choice, index / 3, index % 3);
         }
         layout->addLayout(grid);
-        addPanelButtons(*layout, menu, [this, group, backgrounds] {
-            const int selected = group->checkedId();
-            if (selected >= 0)
-                board_->setBackground(backgrounds[selected].second);
+        connect(group, &QButtonGroup::idClicked, panel, [this, backgrounds](int selected) {
+            board_->setBackground(backgrounds[selected].second);
         });
         menu.addPanelEntry(shelfIcon(ShelfSymbol::Board), uiText("白板背景"), panel, [this, group, backgrounds] {
             group->setExclusive(false);
@@ -2354,9 +2343,25 @@ private:
             preview->setText(name);
             preview->setStyleSheet(QStringLiteral("background: %1; color: %2; border-radius: 8px;").arg(name, text));
         };
-        for (auto *channel : {red, green, blue})
-            connect(channel, &QSpinBox::valueChanged, preview, updatePreview);
-        const auto setColor = [red, green, blue, hue, updatePreview](const QColor &picked) {
+        const auto editingChannels = std::make_shared<bool>(false);
+        const auto applyColor = [this](const QColor &picked) {
+            if (customColor_ != picked) {
+                customColor_ = picked;
+                QSettings().setValue(QStringLiteral("brush/customColor"), customColor_.name());
+            }
+            canvas().setBrushColor(picked);
+            updateControls();
+        };
+        for (auto *channel : {red, green, blue}) {
+            connect(channel, &QSpinBox::valueChanged, preview, [editingChannels, color, updatePreview, applyColor] {
+                if (*editingChannels)
+                    return;
+                updatePreview();
+                applyColor(color());
+            });
+        }
+        const auto setColor = [red, green, blue, hue, updatePreview, editingChannels](const QColor &picked) {
+            const QScopedValueRollback changing(*editingChannels, true);
             const int angle = picked.hsvHue() < 0 ? hue->value() : picked.hsvHue();
             red->setValue(picked.red());
             green->setValue(picked.green());
@@ -2365,18 +2370,15 @@ private:
             hue->setValue(angle);
             updatePreview();
         };
-        plane->picked = setColor;
-        connect(hue, &QSlider::valueChanged, plane, [color, setColor](int value) {
+        plane->picked = [setColor, applyColor](const QColor &picked) {
+            setColor(picked);
+            applyColor(picked);
+        };
+        connect(hue, &QSlider::valueChanged, plane, [color, setColor, applyColor](int value) {
             const auto current = color();
-            setColor(QColor::fromHsv(value, current.hsvSaturation(), current.value()));
-        });
-        addPanelButtons(*layout, menu, [this, color, red, green, blue] {
-            for (auto *channel : {red, green, blue})
-                channel->interpretText();
-            customColor_ = color();
-            QSettings().setValue(QStringLiteral("brush/customColor"), customColor_.name());
-            canvas().setSwatch(customColor_);
-            updateControls();
+            const auto picked = QColor::fromHsv(value, current.hsvSaturation(), current.value());
+            setColor(picked);
+            applyColor(picked.toRgb());
         });
         const auto reset = [this, setColor] { setColor(customColor_); };
         reset();
@@ -2399,7 +2401,9 @@ private:
         auto path = projectPath_;
         if (rename || path.isEmpty()) {
             const auto title = rename ? uiText("工程另存为") : uiText("保存工程");
-            path = savePath(title, QStringLiteral("canvasfabric"), uiText("CanvasFabric 工程 (*.canvasfabric)"), path);
+            const auto suggested = path.isEmpty() ? QStringLiteral("CanvasFabric.canvasfabric") : path;
+            path = chooseCanvasFile(activeWindow(), title, suggested, uiText("CanvasFabric 工程 (*.canvasfabric)"),
+                                    QFileDialog::AcceptSave, QStringLiteral("canvasfabric"));
         }
         if (path.isEmpty())
             return false;
@@ -2432,17 +2436,6 @@ private:
         board_->setFocus();
     }
 
-    QString savePath(const QString &title, const QString &extension, const QString &filter, QString path = {})
-    {
-        const auto suffix = QStringLiteral(".") + extension;
-        if (path.isEmpty())
-            path = QStringLiteral("CanvasFabric") + suffix;
-        path = chooseCanvasFile(activeWindow(), title, path, filter, QFileDialog::AcceptSave, extension);
-        if (!path.isEmpty() && !path.endsWith(suffix, Qt::CaseInsensitive))
-            path += suffix;
-        return path;
-    }
-
     QScreen *selectedScreen() const
     {
         for (auto *screen : QGuiApplication::screens()) {
@@ -2463,6 +2456,9 @@ private:
             const auto name = screen->name();
             auto *button = new QToolButton;
             button->setText(name);
+            button->setIcon(shelfIcon(ShelfSymbol::Screen));
+            button->setIconSize(QSize(17, 17));
+            button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
             button->setCheckable(true);
             button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             list->addWidget(button);
@@ -2639,7 +2635,7 @@ private:
                 return;
             }
         }
-        const auto path = savePath(uiText("保存截图"), QStringLiteral("png"), QStringLiteral("PNG (*.png)"));
+        const auto path = chooseExportPath(activeWindow(), uiText("保存截图"), QStringLiteral("png"));
         QString error;
         if (!path.isEmpty() && !savePng(path, tile, error))
             QMessageBox::warning(activeWindow(), uiText("截图保存失败"), error);
@@ -2659,9 +2655,6 @@ private:
 
     PenInput &input_;
     DesktopPenSwitch desktopPenSwitch_;
-    QTimer penTraceTimer_;
-    QElapsedTimer penTraceClock_;
-    QStringList penTraceLines_;
     BoardCanvas *board_ = nullptr;
     BoardCanvas *desktop_ = nullptr;
     std::map<QString, std::unique_ptr<BoardCanvas>> desktopCanvases_;
@@ -2673,6 +2666,7 @@ private:
     QFrame *pages_ = nullptr;
     QToolButton *previous_ = nullptr;
     QToolButton *next_ = nullptr;
+    QLabel *zoomStatus_ = nullptr;
     QLabel *pageNumber_ = nullptr;
     InputMode boardMode_ = InputMode::Hand;
     InputMode desktopMode_ = InputMode::Hand;

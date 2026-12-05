@@ -3,6 +3,7 @@
 #include "ink_geometry.h"
 
 #include <QByteArray>
+#include <QCache>
 #include <QColor>
 #include <QSet>
 #include <QSizeF>
@@ -36,6 +37,23 @@ struct BoardObject {
     QPainterPath outline() const;
     QRectF approximateBounds() const;
     void transform(qreal scale, QPointF anchor, QPointF offset);
+};
+
+class BoardGeometryCache {
+public:
+    QRectF bounds(const BoardObject &object);
+    QPainterPath outline(const BoardObject &object);
+    void clear() { entries_.clear(); }
+
+private:
+    struct Entry {
+        BoardObject object;
+        QRectF bounds;
+        std::optional<QPainterPath> outline;
+    };
+
+    Entry *entry(const BoardObject &object);
+    QCache<QUuid, Entry> entries_{150'000};
 };
 
 QStringList boardTextLines(QStringView text, const QFont &font, qreal width);
@@ -81,9 +99,9 @@ void paintObjects(QPainter &painter, const QList<BoardObject> &objects);
 QRectF objectBounds(const QList<BoardObject> &objects);
 QRectF pageBounds(const BoardPage &page);
 bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal radius, bool wholeObject,
-                  QRectF *changedBounds = nullptr);
+                  QRectF *changedBounds = nullptr, BoardGeometryCache *geometry = nullptr);
 bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qreal radius,
-                    QList<QRectF> *changedBounds = nullptr);
+                    QList<QRectF> *changedBounds = nullptr, BoardGeometryCache *geometry = nullptr);
 
 bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error);
 std::optional<BoardDocument> openBoard(const QString &fileName, QString &error);
