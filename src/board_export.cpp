@@ -2,6 +2,7 @@
 #include "ui_language.h"
 
 #include "dialog_style.h"
+#include "ui_theme.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -9,13 +10,13 @@
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLinearGradient>
 #include <QMessageBox>
 #include <QPageLayout>
 #include <QPainter>
 #include <QPdfWriter>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QSpinBox>
 #include <QVBoxLayout>
 #include <QtMath>
 
@@ -27,6 +28,7 @@ namespace {
 
 constexpr qreal MarginMm = 10;
 constexpr qreal GapMm = 4;
+enum class ExportMode { Current, Paged, Collage };
 
 struct Sheet {
     QPageLayout::Orientation orientation = QPageLayout::Portrait;
@@ -115,8 +117,12 @@ void drawContent(QPainter &painter, const QRectF &target, const Sheet &sheet, co
     painter.restore();
 }
 
-bool writePdf(const QString &fileName, const Sheet &sheet, const QList<ExportTile> &tiles, QString &error)
+bool writePdf(const QString &fileName, const QList<ExportTile> &tiles, bool paged, QString &error)
 {
+    if (tiles.isEmpty()) {
+        error = uiText("没有要导出的板页。");
+        return false;
+    }
     QSaveFile file(fileName);
     if (!file.open(QIODevice::WriteOnly)) {
         error = file.errorString();
@@ -128,12 +134,27 @@ bool writePdf(const QString &fileName, const Sheet &sheet, const QList<ExportTil
         writer.setTitle(uiText("CanvasFabric 板书"));
         writer.setCreator(QStringLiteral("CanvasFabric"));
         writer.setResolution(300);
-        if (writer.setPageLayout(QPageLayout(QPageSize(QPageSize::A4), sheet.orientation,
-                                 QMarginsF(MarginMm, MarginMm, MarginMm, MarginMm), QPageLayout::Millimeter))) {
+        const auto layout = [&writer](const Sheet &sheet) {
+            return writer.setPageLayout(QPageLayout(QPageSize(QPageSize::A4), sheet.orientation,
+                QMarginsF(MarginMm, MarginMm, MarginMm, MarginMm), QPageLayout::Millimeter));
+        };
+        auto sheetTiles = paged ? QList<ExportTile>{tiles.first()} : tiles;
+        auto sheet = compose(sheetTiles);
+        if (layout(sheet)) {
             QPainter painter(&writer);
             if (painter.isActive()) {
-                drawContent(painter, QRectF(0, 0, writer.width(), writer.height()), sheet, tiles);
-                painted = painter.end();
+                drawContent(painter, QRectF(0, 0, writer.width(), writer.height()), sheet, sheetTiles);
+                bool complete = true;
+                for (qsizetype index = 1; paged && index < tiles.size(); ++index) {
+                    sheetTiles = {tiles.at(index)};
+                    sheet = compose(sheetTiles);
+                    if (!layout(sheet) || !writer.newPage()) {
+                        complete = false;
+                        break;
+                    }
+                    drawContent(painter, QRectF(0, 0, writer.width(), writer.height()), sheet, sheetTiles);
+                }
+                painted = painter.end() && complete;
             }
         }
     }
@@ -164,12 +185,7 @@ protected:
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        QLinearGradient surface(0, 0, width(), height());
-        surface.setColorAt(0, QColor(224, 234, 245));
-        surface.setColorAt(1, QColor(210, 222, 236));
-        painter.setPen(QColor(197, 213, 231));
-        painter.setBrush(surface);
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 17, 17);
+        theme::drawPreviewSurface(painter, rect());
         if (tiles_.isEmpty())
             return;
         const qreal scale = std::min((width() - 36) / sheet_.sizeMm.width(),
@@ -178,8 +194,7 @@ protected:
             return;
         const auto size = sheet_.sizeMm * scale;
         const QRectF paper(QPointF((width() - size.width()) / 2, (height() - size.height()) / 2), size);
-        painter.fillRect(paper.translated(3, 4), QColor(154, 173, 195, 106));
-        painter.fillRect(paper, Qt::white);
+        theme::drawPreviewPaper(painter, paper);
         const qreal margin = MarginMm * scale;
         drawContent(painter, paper.adjusted(margin, margin, -margin, -margin), sheet_, tiles_);
     }
@@ -206,11 +221,11 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     currentPage = std::clamp(currentPage, 0, static_cast<int>(tiles.size() - 1));
     const bool desktop = tiles.at(currentPage).desktop;
     QDialog dialog(parent);
-    dialog.setWindowTitle(uiText("导出单页 PDF"));
+    dialog.setWindowTitle(uiText("导出 PDF"));
     styleCanvasDialog(dialog, QSize(875, 620));
     auto *layout = canvasDialogLayout(dialog, dialog.windowTitle(),
         desktop ? uiText("可只保存墨迹，也可把桌面背景一并导出。")
-                : uiText("当前板页或全部板页均排入一张 A4 纸。"));
+                : QString{});
     auto *body = new QHBoxLayout;
     body->setSpacing(12);
     layout->addLayout(body, 1);
@@ -227,12 +242,15 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     body->addWidget(optionsCard);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
     buttons->button(QDialogButtonBox::Save)->setText(uiText("保存 PDF…"));
+    buttons->button(QDialogButtonBox::Save)->setDefault(true);
     buttons->button(QDialogButtonBox::Cancel)->setText(uiText("取消"));
     layout->addWidget(buttons);
 
-    auto *range = new CanvasComboBox(optionsCard);
-    range->addItem(uiText("当前板页"));
-    range->addItem(uiText("全部板页合为一页"));
+    auto *range = new CanvasComboBox(optionsCard, CanvasComboBox::PopupSurface::Solid);
+    range->setObjectName(QStringLiteral("pdfExportMode"));
+    range->addItem(uiText("当前板页"), static_cast<int>(ExportMode::Current));
+    range->addItem(uiText("全部板页逐页导出"), static_cast<int>(ExportMode::Paged));
+    range->addItem(uiText("全部板页合为一页"), static_cast<int>(ExportMode::Collage));
     auto *background = new QCheckBox(uiText("包含当前屏幕背景"), optionsCard);
     auto *retry = new QPushButton(uiText("重新捕获"), optionsCard);
     auto *color = new CanvasComboBox(optionsCard);
@@ -252,6 +270,36 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     } else {
         options->addWidget(range);
     }
+    auto *navigation = new QWidget(optionsCard);
+    auto *nav = new QVBoxLayout(navigation);
+    nav->setContentsMargins(0, 3, 0, 5);
+    nav->setSpacing(6);
+    auto *previewTitle = new QLabel(uiText("PDF 预览页"));
+    previewTitle->setObjectName(QStringLiteral("dialogSection"));
+    nav->addWidget(previewTitle);
+    auto *step = new QHBoxLayout;
+    nav->addLayout(step);
+    auto *previous = new QPushButton(QStringLiteral("‹"));
+    auto *next = new QPushButton(QStringLiteral("›"));
+    previous->setAccessibleName(uiText("上一页"));
+    next->setAccessibleName(uiText("下一页"));
+    for (auto *button : {previous, next}) {
+        button->setFixedWidth(31);
+        button->setAutoDefault(false);
+    }
+    auto *previewPage = new QSpinBox;
+    previewPage->setObjectName(QStringLiteral("pdfExportPreviewPage"));
+    previewPage->setAccessibleName(previewTitle->text());
+    previewPage->setAlignment(Qt::AlignCenter);
+    previewPage->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    previewPage->setKeyboardTracking(false);
+    previewPage->setRange(1, static_cast<int>(tiles.size()));
+    previewPage->setValue(currentPage + 1);
+    previewPage->setSuffix(QStringLiteral(" / %1").arg(tiles.size()));
+    step->addWidget(previous);
+    step->addWidget(previewPage, 1);
+    step->addWidget(next);
+    options->addWidget(navigation);
     range->setVisible(!desktop);
     background->setVisible(desktop);
     retry->setVisible(desktop);
@@ -267,27 +315,35 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
 
     QImage backdrop;
     QList<ExportTile> output;
-    Sheet sheet;
+    const auto mode = [desktop, range] {
+        return desktop ? ExportMode::Current : static_cast<ExportMode>(range->currentData().toInt());
+    };
     const auto refresh = [&] {
+        const auto selectedMode = mode();
+        const bool paged = selectedMode == ExportMode::Paged;
         if (desktop) {
             auto tile = tiles.at(currentPage);
             tile.screen = background->isChecked() ? backdrop : QImage{};
             tile.inkBackground = color->currentData().value<QColor>();
             output = {std::move(tile)};
         } else {
-            output = range->currentIndex() == 1 ? tiles : QList<ExportTile>{tiles.at(currentPage)};
+            output = selectedMode == ExportMode::Current ? QList<ExportTile>{tiles.at(currentPage)} : tiles;
         }
-        sheet = compose(output);
+        const auto shown = paged ? QList<ExportTile>{output.at(previewPage->value() - 1)} : output;
+        const auto sheet = compose(shown);
+        navigation->setVisible(paged);
+        previous->setEnabled(previewPage->value() > previewPage->minimum());
+        next->setEnabled(previewPage->value() < previewPage->maximum());
         retry->setEnabled(background->isChecked());
         color->setEnabled(!background->isChecked());
         buttons->button(QDialogButtonBox::Save)->setEnabled(!background->isChecked() || !backdrop.isNull());
         const auto scope = desktop ? uiText("屏幕批注")
-            : range->currentIndex() == 1 ? uiText("第 1～%1 板页").arg(tiles.size())
+            : selectedMode == ExportMode::Collage ? uiText("第 1～%1 板页").arg(tiles.size())
                                          : uiText("第 %1 板页").arg(currentPage + 1);
-        summary->setText(uiText("A4 %1 · 1 页\n%2\n四边留白 10 mm\n最小缩放 %3%")
-            .arg(sheet.orientation == QPageLayout::Portrait ? uiText("纵向") : uiText("横向"), scope)
-            .arg(sheet.smallestScale * 96.0 / 25.4 * 100, 0, 'f', 1));
-        preview->updatePreview(sheet, output);
+        const auto orientation = sheet.orientation == QPageLayout::Portrait ? uiText("纵向") : uiText("横向");
+        summary->setText(paged ? uiText("A4 · 共 %1 页\n当前预览 %2\n四边留白 10 mm").arg(output.size()).arg(orientation)
+                               : uiText("A4 %1 · 1 页\n%2\n四边留白 10 mm").arg(orientation, scope));
+        preview->updatePreview(sheet, shown);
     };
     const auto capture = [&] {
         if (!captureBackground)
@@ -309,14 +365,18 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     });
     QObject::connect(retry, &QPushButton::clicked, &dialog, capture);
     QObject::connect(range, &QComboBox::currentIndexChanged, &dialog, refresh);
+    QObject::connect(previewPage, &QSpinBox::valueChanged, &dialog, refresh);
+    QObject::connect(previous, &QPushButton::clicked, previewPage, &QSpinBox::stepDown);
+    QObject::connect(next, &QPushButton::clicked, previewPage, &QSpinBox::stepUp);
     QObject::connect(color, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        const auto path = chooseExportPath(&dialog, uiText("保存单页 PDF"), QStringLiteral("pdf"));
+        const auto path = chooseExportPath(&dialog, uiText("保存 PDF"), QStringLiteral("pdf"));
         if (path.isEmpty())
             return;
         QString error;
-        if (saveSinglePdf(path, output, error))
+        const bool saved = mode() == ExportMode::Paged ? savePagedPdf(path, output, error) : saveSinglePdf(path, output, error);
+        if (saved)
             dialog.accept();
         else
             QMessageBox::warning(&dialog, uiText("PDF 写入失败"), error);
@@ -327,11 +387,12 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
 
 bool saveSinglePdf(const QString &fileName, const QList<ExportTile> &tiles, QString &error)
 {
-    if (tiles.isEmpty()) {
-        error = uiText("没有要导出的板页。");
-        return false;
-    }
-    return writePdf(fileName, compose(tiles), tiles, error);
+    return writePdf(fileName, tiles, false, error);
+}
+
+bool savePagedPdf(const QString &fileName, const QList<ExportTile> &tiles, QString &error)
+{
+    return writePdf(fileName, tiles, true, error);
 }
 
 bool savePng(const QString &fileName, const ExportTile &tile, QString &error)

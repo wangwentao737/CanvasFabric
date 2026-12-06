@@ -1,4 +1,5 @@
 #include "board_canvas.h"
+#include "ui_theme.h"
 #include "ui_language.h"
 
 
@@ -298,12 +299,12 @@ BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
     selectionBar_->setObjectName(QStringLiteral("selectionBar"));
     selectionBar_->setAttribute(Qt::WA_StyledBackground);
     selectionBar_->setStyleSheet(QStringLiteral(
-        "QWidget#selectionBar { background: rgba(251,255,253,231); border: 1px solid #8cb6a9; border-radius: 14px; }"
-        "QPushButton { background: #e4f2ec; color: #225448; border: 1px solid #b7d8cc; border-radius: 9px; "
+        "QWidget#selectionBar { background: rgba(253,255,254,239); border: 1px solid #c3d6cc; border-radius: 13px; }"
+        "QPushButton { background: #edf5f1; color: #25443a; border: 1px solid #d3e4da; border-radius: 8px; "
             "min-height: 29px; padding: 2px 9px; font-weight: 600; }"
-        "QPushButton:hover, QPushButton[penHover=\"true\"] { background: #cde8dd; border-color: #64ab98; }"
-        "QPushButton:pressed { background: #bbddce; border-color: #438c78; }"
-        "QPushButton#selectionDelete { background: #f9eaec; color: #922c3a; border-color: #e5bbc2; }"
+        "QPushButton:hover, QPushButton[penHover=\"true\"] { background: #dfefe7; border-color: #9ac7b2; }"
+        "QPushButton:pressed { background: #cde7da; border-color: #71a890; }"
+        "QPushButton#selectionDelete { background: #fbf1f3; color: #922c3a; border-color: #e9cbd1; }"
         "QPushButton#selectionDelete:hover, QPushButton#selectionDelete[penHover=\"true\"] { "
             "background: #ffe0e4; border-color: #c47482; }"
         "QPushButton#selectionDelete:pressed { background: #f8cbd2; border-color: #b85c6d; }"));
@@ -377,7 +378,7 @@ Tool BoardCanvas::visibleTool() const
     return penStates_.value(activeDevice_).temporary.value_or(tool_);
 }
 
-void BoardCanvas::setDocument(BoardDocument document)
+void BoardCanvas::setDocument(BoardDocument document, bool saved)
 {
     if (document.pages.isEmpty())
         return;
@@ -389,7 +390,7 @@ void BoardCanvas::setDocument(BoardDocument document)
     inkGeometry_.clear();
     zoomPreviewTimer_.stop();
     pageIndex_ = 0;
-    history_.reset(std::move(document));
+    history_.reset(std::move(document), saved);
     resetView();
 }
 
@@ -468,13 +469,25 @@ void BoardCanvas::setSwatch(const QColor &color)
     if (hasSelection())
         setSelectionColor(color);
     else
-        color_ = color;
+        setBrushColor(color);
+}
+
+void BoardCanvas::setBrushColor(const QColor &color)
+{
+    if (!color.isValid() || color_ == color)
+        return;
+    color_ = color;
+    if (penCursor_ && penCursorTool_ != Tool::Laser)
+        update(penCursorBounds());
 }
 
 void BoardCanvas::setLaserColor(const QColor &color)
 {
-    if (color.isValid())
-        laserColor_ = color;
+    if (!color.isValid() || laserColor_ == color)
+        return;
+    laserColor_ = color;
+    if (penCursor_ && penCursorTool_ == Tool::Laser)
+        update(penCursorBounds());
 }
 
 void BoardCanvas::setBackground(const QColor &color)
@@ -502,18 +515,74 @@ void BoardCanvas::setPageIndex(int index)
 
 void BoardCanvas::appendPage()
 {
-    if (desktop_)
+    BoardPage newPage;
+    newPage.background = page().background;
+    insertPages({std::move(newPage)});
+}
+
+void BoardCanvas::insertPages(QList<BoardPage> pages)
+{
+    if (desktop_ || pages.isEmpty())
         return;
     finishTextEdit();
     cancel();
     clearLaserStrokes();
     clearSelection();
     auto document = history_.document();
-    BoardPage newPage;
-    newPage.background = page().background;
-    document.pages.insert(++pageIndex_, std::move(newPage));
+    ++pageIndex_;
+    int index = pageIndex_;
+    for (auto &newPage : pages)
+        document.pages.insert(index++, std::move(newPage));
     history_.commit(std::move(document));
     resetView();
+}
+
+bool BoardCanvas::duplicatePage(QString &error)
+{
+    if (desktop_)
+        return false;
+    finishTextEdit();
+    auto duplicate = page();
+    duplicate.id = QUuid::createUuid();
+    for (auto &object : duplicate.objects)
+        object.id = QUuid::createUuid();
+    if (boardImagePixels(duplicate.objects) > 0) {
+        auto candidate = document();
+        candidate.pages.append(duplicate);
+        if (!boardFitsStorage(candidate, error))
+            return false;
+    }
+    insertPages({std::move(duplicate)});
+    return true;
+}
+
+void BoardCanvas::movePage(int from, int to)
+{
+    if (desktop_ || from == to || from < 0 || to < 0 || from >= document().pages.size() || to >= document().pages.size())
+        return;
+    finishTextEdit();
+    auto updated = document();
+    const auto visible = page().id;
+    updated.pages.move(from, to);
+    const auto current = std::find_if(updated.pages.cbegin(), updated.pages.cend(),
+                                      [&visible](const BoardPage &page) { return page.id == visible; });
+    pageIndex_ = static_cast<int>(std::distance(updated.pages.cbegin(), current));
+    commit(std::move(updated));
+}
+
+void BoardCanvas::renamePage(const QUuid &id, QString name)
+{
+    if (desktop_)
+        return;
+    finishTextEdit();
+    name = name.simplified().left(MaximumBoardPageName);
+    auto updated = document();
+    const auto item = std::find_if(updated.pages.cbegin(), updated.pages.cend(),
+                                   [&id](const BoardPage &page) { return page.id == id; });
+    if (item == updated.pages.cend() || item->name == name)
+        return;
+    updated.pages[std::distance(updated.pages.cbegin(), item)].name = std::move(name);
+    commit(std::move(updated), true);
 }
 
 void BoardCanvas::deletePage()
@@ -790,6 +859,22 @@ QRect BoardCanvas::penCursorBounds() const
     return QRectF(*penCursor_ - QPointF(radius, radius), QSizeF(2 * radius, 2 * radius)).toAlignedRect();
 }
 
+QColor BoardCanvas::penCursorInk() const
+{
+    switch (penCursorTool_) {
+    case Tool::Pen:
+    case Tool::Line:
+    case Tool::Rectangle:
+    case Tool::Ellipse:
+    case Tool::Text:
+        return inkColor();
+    case Tool::Laser:
+        return laserColor_;
+    default:
+        return {};
+    }
+}
+
 void BoardCanvas::setPenCursor(QPointF position, Tool tool)
 {
     if (penCursor_ == position && penCursorTool_ == tool)
@@ -834,7 +919,7 @@ void BoardCanvas::updateSelectionPenFeedback()
 void BoardCanvas::previewPopupPen(QPointF local)
 {
     if (QRectF(rect()).contains(local))
-        setPenCursor(local, Tool::Pen);
+        setPenCursor(local, visibleTool() == Tool::Laser ? Tool::Laser : Tool::Pen);
     else
         clearPenCursor();
 }
@@ -1165,7 +1250,7 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
         }
     }
 
-    const QColor selectionColor(29, 137, 172);
+    const auto selectionColor = theme::Jade;
     const auto selectionOutline = [&](const QPainterPath &path) {
         painter.setBrush(Qt::NoBrush);
         if (desktop_) {
@@ -1178,7 +1263,9 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
     if (gesture_.action == Action::Select) {
         painter.resetTransform();
         const auto path = view.map(marquee(gesture_));
-        painter.fillPath(path, QColor(29, 137, 172, 32));
+        auto selectionFill = selectionColor;
+        selectionFill.setAlpha(32);
+        painter.fillPath(path, selectionFill);
         selectionOutline(path);
     } else if (gesture_.action == Action::Text && gesture_.textDragging) {
         painter.resetTransform();
@@ -1251,6 +1338,13 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
             painter.drawEllipse(*penCursor_, radius, radius);
             painter.setPen(QPen(QColor(25, 32, 42), 1));
             painter.drawEllipse(*penCursor_, radius, radius);
+        } else if (const auto ink = penCursorInk(); ink.isValid()) {
+            painter.setPen(QPen(Qt::white, 1.25));
+            painter.setBrush(QColor(25, 32, 42));
+            painter.drawEllipse(*penCursor_, 3.75, 3.75);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(ink);
+            painter.drawEllipse(*penCursor_, 2.75, 2.75);
         } else {
             painter.setPen(QPen(Qt::white, 1));
             painter.setBrush(QColor(25, 32, 42));
@@ -2088,11 +2182,11 @@ void BoardCanvas::openTextEditor(QPointF position, QRectF region, QUuid requeste
     const auto background = desktop_ ? (object.color.lightness() > 178 ? QColor(33, 43, 58) : QColor(250, 253, 255))
                                      : page().background.lighter(105);
     const bool dark = background.lightness() < 128;
-    const auto border = dark ? QStringLiteral("#8ebfb0") : QStringLiteral("#7aab9d");
+    const auto border = dark ? QStringLiteral("#91c3ae") : QStringLiteral("#78ac95");
     frame->setStyleSheet(QStringLiteral(
         "QFrame#canvasTextBox { background: %1; border: 1px solid %3; border-radius: 12px; }"
         "QPlainTextEdit { background: transparent; color: %2; border: none; "
-        "selection-color: #183e35; selection-background-color: #cdeadd; }")
+        "selection-color: #07573e; selection-background-color: #dfefe7; }")
         .arg(background.name(), object.color.name(), border));
     auto *editor = new QPlainTextEdit(object.text, frame);
     editor->setObjectName(QStringLiteral("canvasTextInput"));
@@ -2109,16 +2203,16 @@ void BoardCanvas::openTextEditor(QPointF position, QRectF region, QUuid requeste
     auto *format = new QFrame(this);
     format->setObjectName(QStringLiteral("canvasTextFormat"));
     format->setStyleSheet(QStringLiteral(
-        "QFrame#canvasTextFormat { background: rgba(253,255,254,231); border: 1px solid #adcfc4; border-radius: 13px; }"
-        "QFrame#textFormatDivider { background: #c3d9d2; border: 0; }"
-        "QFrame#textSizePicker { background: #ebf5f0; border: 1px solid #cce3d9; border-radius: 9px; }"
-        "QFrame#textSizePicker:hover { border-color: #8dbdaf; }"
+        "QFrame#canvasTextFormat { background: rgba(253,255,254,238); border: 1px solid #c3d6cc; border-radius: 12px; }"
+        "QFrame#textFormatDivider { background: #d7e1dc; border: 0; }"
+        "QFrame#textSizePicker { background: #eef5f1; border: 1px solid #d7e1dc; border-radius: 8px; }"
+        "QFrame#textSizePicker:hover { border-color: #a4ceba; }"
         "QLineEdit { color: #265047; background: transparent; border: none; padding: 1px 3px; font-weight: 600; }"
         "QToolButton { color: #265047; min-height: 24px; padding: 2px 5px; border-radius: 8px; "
             "background: transparent; border: 1px solid transparent; }"
         "QToolButton#textSizeToggle { border-radius: 6px; min-height: 22px; padding: 0 4px; font-size: 17px; }"
         "QToolButton:hover { background: #e4f2eb; border-color: #c8e2d7; }"
-        "QToolButton:checked { background: #d0ebdf; color: #155b4b; border-color: #8fbdaf; }"
+        "QToolButton:checked { background: #dfefe7; color: #07573e; border-color: #a4ceba; }"
         "QToolButton:pressed { background: #c5e5d8; }"));
     auto *controls = new QHBoxLayout(format);
     controls->setContentsMargins(5, 4, 5, 4);
@@ -2151,10 +2245,10 @@ void BoardCanvas::openTextEditor(QPointF position, QRectF region, QUuid requeste
     auto *sizeMenu = new QFrame(this);
     sizeMenu->setObjectName(QStringLiteral("canvasTextSizeMenu"));
     sizeMenu->setStyleSheet(QStringLiteral(
-        "QFrame#canvasTextSizeMenu { background: rgba(253,255,254,232); border: 1px solid #a8c9be; border-radius: 12px; }"
+        "QFrame#canvasTextSizeMenu { background: rgba(253,255,254,236); border: 1px solid #c3d6cc; border-radius: 12px; }"
         "QToolButton { min-height: 28px; min-width: 30px; border: 1px solid transparent; border-radius: 7px; color: #265047; }"
         "QToolButton:hover, QToolButton:focus { background: #e4f2eb; border-color: #c8e2d7; }"
-        "QToolButton:checked { background: #d0ebdf; border-color: #8fbdaf; color: #155b4b; }"));
+        "QToolButton:checked { background: #dfefe7; border-color: #a4ceba; color: #07573e; }"));
     auto *sizes = new QGridLayout(sizeMenu);
     sizes->setContentsMargins(5, 5, 5, 5);
     sizes->setSpacing(2);
@@ -2704,11 +2798,21 @@ void BoardCanvas::placeSelectionBar()
     selectionLower_->setVisible(includesImage || editingText);
     selectionBar_->adjustSize();
     const auto size = selectionBar_->size();
-    const int right = qRound(bounds.right()) + 10;
-    const int x = right + size.width() <= width() ? right : qRound(bounds.left()) - size.width() - 10;
     const qreal top = editingImage ? std::min(bounds.top(), rotationHandle(bounds).y() - 11) : bounds.top();
     const qreal bottom = editingImage ? std::max(bounds.bottom(), rotationHandle(bounds).y() + 11) : bounds.bottom();
-    const int y = qRound(top) >= size.height() + 7 ? qRound(top) - size.height() - 7 : qRound(bottom) + 10;
+    constexpr int gap = 9;
+    int x = qRound(bounds.center().x() - size.width() / 2.0);
+    const int above = qRound(top) - size.height() - gap;
+    const int below = qRound(bottom) + gap;
+    int y = above;
+    if (above < gap) {
+        y = below;
+        if (below + size.height() + gap > height()) {
+            const int right = qRound(bounds.right()) + gap;
+            x = right + size.width() <= width() ? right : qRound(bounds.left()) - size.width() - gap;
+            y = qRound(bounds.center().y() - size.height() / 2.0);
+        }
+    }
     selectionBar_->move(std::clamp(x, 0, std::max(0, width() - size.width())),
                         std::clamp(y, 0, std::max(0, height() - size.height())));
     selectionBar_->show();

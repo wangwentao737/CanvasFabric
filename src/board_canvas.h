@@ -63,7 +63,8 @@ public:
     QColor swatch() const { return color_; }
     Tool visibleTool() const;
 
-    void setDocument(BoardDocument document);
+    void setDocument(BoardDocument document, bool saved = true);
+    quint64 revision() const { return history_.revision(); }
     void markSaved();
     void setMode(InputMode mode);
     void setAutomaticBoardInput(bool enabled);
@@ -72,11 +73,15 @@ public:
     void setPressureCurve(qreal exponent);
     void setEraserRadius(qreal radius);
     void setSwatch(const QColor &color);
-    void setBrushColor(const QColor &color) { color_ = color; }
+    void setBrushColor(const QColor &color);
     void setLaserColor(const QColor &color);
     void setBackground(const QColor &color);
     void setPageIndex(int index);
     void appendPage();
+    void insertPages(QList<BoardPage> pages);
+    bool duplicatePage(QString &error);
+    void movePage(int from, int to);
+    void renamePage(const QUuid &id, QString name);
     void deletePage();
     void clearPage();
     void undo();
@@ -197,6 +202,7 @@ private:
     QPushButton *selectionButtonAt(QPointF local) const;
     void setPenCursor(QPointF position, Tool tool);
     QRect penCursorBounds() const;
+    QColor penCursorInk() const;
     void updateSelectionPenFeedback();
     void touch(QTouchEvent &event);
     void start(Source source, QPointF local, std::optional<qreal> pressure, Tool tool, bool startNewSelection = false);

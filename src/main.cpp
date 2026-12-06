@@ -4,13 +4,20 @@
 #include "board_export.h"
 #include "desktop_pen_switch.h"
 #include "dialog_style.h"
+#include "pdf_import_dialog.h"
+#include "page_panel.h"
 #include "pen_settings.h"
+#include "project_recovery.h"
+#include "ui_theme.h"
 
 #include <QApplication>
 #include <QActionEvent>
 #include <QActionGroup>
 #include <QButtonGroup>
 #include <QCloseEvent>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QDesktopServices>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
@@ -42,6 +49,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QWidgetAction>
 #include <QWindow>
@@ -67,28 +75,28 @@ constexpr int ShelfBottomInset = 18;
 const QColor WhiteBoard(252, 253, 252);
 const QColor BlackBoard(23, 30, 33);
 const QString ShelfStyle = QStringLiteral(
-    "QFrame#shelf > QToolButton { color: #243b38; background: transparent;"
-        "border: 1px solid transparent; border-radius: 12px; padding: 2px; }"
-    "QFrame#shelf > QToolButton:hover { background: rgba(224,240,234,201); border-color: #c1ded5; }"
-    "QFrame#shelf > QToolButton:checked { color: #075d4d; background: rgba(199,232,219,224); "
-        "border-color: #89c2b2; font-weight: 600; }"
-    "QFrame#shelf > QToolButton:pressed { background: rgba(183,224,208,237); border-color: #70b6a2; }"
-    "QFrame#shelf > QToolButton:disabled { color: #6b7977; }"
+    "QFrame#shelf > QToolButton { color: #1d2a26; background: transparent;"
+        "border: 1px solid transparent; border-radius: 10px; padding: 2px; }"
+    "QFrame#shelf > QToolButton:hover { background: rgba(228,239,234,220); }"
+    "QFrame#shelf > QToolButton:checked { color: #07573e; background: rgba(214,240,226,239); "
+        "border-color: #a4ceba; font-weight: 600; }"
+    "QFrame#shelf > QToolButton:pressed { background: rgba(191,225,208,240); border-color: #9ac7b2; }"
+    "QFrame#shelf > QToolButton:disabled { color: #78847e; }"
     "QFrame#shelf > QToolButton#shelfExit { color: #9a4851; }"
     "QFrame#shelf > QToolButton#shelfExit:hover { background: #f8e8ea; border-color: #e4c2c6; }"
-    "QLabel#shelfGrip { color: #466a63; background: transparent; font-size: 16px; }"
-    "QFrame#shelfDivider { background: rgba(101,147,136,107); border: none; }"
+    "QLabel#shelfGrip { color: #53635d; background: transparent; font-size: 16px; }"
+    "QFrame#shelfDivider { background: rgba(126,151,140,95); border: none; }"
     "QFrame#shelf > QToolButton::menu-indicator { image: none; }");
 const QString PageStyle = QStringLiteral(
-    "QFrame#pages, QFrame#documentBadge { background: rgba(255,255,255,204); "
-        "border: 1px solid #c9dcd6; border-radius: 15px; }"
-    "QLabel { color: #284440; }"
-    "QLabel#documentGlyph, QLabel#shelfStatus { color: #186553; background: #e6f2ed; "
+    "QFrame#pages, QFrame#documentBadge { background: rgba(253,255,254,218); "
+        "border: 1px solid #d7e1dc; border-radius: 13px; }"
+    "QLabel { color: #1d2a26; }"
+    "QLabel#documentGlyph, QLabel#shelfStatus { color: #07573e; background: #e6f1ec; "
         "border-radius: 8px; font-weight: 600; }"
-    "QFrame#shelfDivider { background: #c6dad4; border: none; }"
+    "QFrame#shelfDivider { background: #d7e1dc; border: none; }"
     "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 2px; }"
     "QToolButton:hover { background: #e8f2ee; border-color: #c8e1d8; }"
-    "QToolButton:pressed { background: #d4eae2; }"
+    "QToolButton:pressed, QToolButton:checked { background: #dcefe5; border-color: #add2bf; }"
     "QToolButton#appendPage { background: #dcefe6; border-color: #c4e0d4; }"
     "QToolButton#appendPage:hover { background: #cce7dc; border-color: #9bc9ba; }");
 const QString ToolOptionsStyle = QStringLiteral(
@@ -96,23 +104,23 @@ const QString ToolOptionsStyle = QStringLiteral(
         "border: 1px solid rgba(145,177,168,205); border-radius: 16px; padding: 7px; }"
     "QMenu#toolOptions::item { background: transparent; padding: 7px 26px 7px 10px; margin: 0 1px; "
         "min-width: 158px; border: 1px solid transparent; border-radius: 8px; }"
-    "QMenu#toolOptions::item:selected { color: #0b5a49; background: rgba(207,233,224,207); border-color: #aad2c5; }"
+    "QMenu#toolOptions::item:selected { color: #07573e; background: rgba(219,238,228,235); border-color: #c1ddcf; }"
     "QMenu#toolOptions::item:disabled { color: #6c7976; }"
-    "QMenu#toolOptions::separator { height: 1px; background: rgba(132,170,160,130); margin: 5px 9px; }"
-    "QFrame#inkSwatches { background: rgba(226,241,236,126); border: 1px solid rgba(154,187,178,128); border-radius: 11px; }"
+    "QMenu#toolOptions::separator { height: 1px; background: rgba(147,170,159,117); margin: 5px 9px; }"
+    "QFrame#inkSwatches { background: rgba(243,248,246,158); border: 1px solid rgba(181,205,192,141); border-radius: 11px; }"
     "QToolButton[colorSwatch=\"true\"] { background: transparent; border: 1px solid transparent; "
         "border-radius: 8px; padding: 2px; }"
     "QToolButton[colorSwatch=\"true\"]:hover, QToolButton[colorSwatch=\"true\"]:focus "
         "{ background: rgba(232,247,241,191); border-color: #b3d4ca; }"
     "QToolButton[colorSwatch=\"true\"]:checked { background: rgba(255,255,255,199); border: 2px solid #58a692; }"
     "QToolButton[colorSwatch=\"true\"]:pressed { background: #cee8de; }"
-    "QLabel#paletteLabel, QLabel#menuSection { color: #496861; font-weight: 600; }"
+    "QLabel#paletteLabel, QLabel#menuSection { color: #4a6157; font-weight: 600; }"
     "QLabel#menuSection { padding: 4px 10px 2px; }"
     "QToolButton#optionEntry { padding: 7px 27px 7px 14px; color: #25403b; "
         "background: transparent; border: 1px solid transparent; border-radius: 8px; }"
     "QToolButton#optionEntry:hover, QToolButton#optionEntry:checked, QToolButton#optionEntry:focus "
-        "{ color: #0b5a49; background: rgba(207,233,224,207); border-color: #aad2c5; }"
-    "QFrame#optionPanel { background: rgba(250,255,253,181); border: 1px solid rgba(145,177,168,205); border-radius: 16px; }"
+        "{ color: #07573e; background: rgba(219,238,228,235); border-color: #c1ddcf; }"
+    "QFrame#optionPanel { background: rgba(250,253,251,196); border: 1px solid rgba(166,190,178,214); border-radius: 16px; }"
     "QFrame#optionPanel QLabel { color: #31534b; }"
     "QFrame#optionPanel QSpinBox, QFrame#optionPanel QToolButton { color: #25403b; padding: 4px 8px; "
         "background: rgba(255,255,255,189); border: 1px solid #bdd8cf; border-radius: 9px; }"
@@ -120,14 +128,14 @@ const QString ToolOptionsStyle = QStringLiteral(
     "QFrame#optionPanel QToolButton:hover, QFrame#optionPanel QToolButton:checked "
         "{ background: #dcefe7; border-color: #91c5b6; }"
     "QFrame#optionPanel QSlider::groove:horizontal { background: #c7ddd6; height: 4px; border-radius: 2px; }"
-    "QFrame#optionPanel QSlider::handle:horizontal { background: #277e68; border: 1px solid white; "
+    "QFrame#optionPanel QSlider::handle:horizontal { background: #087654; border: 1px solid white; "
         "border-radius: 7px; width: 14px; margin: -5px 0; }");
 
 enum class ToolGroup { Draw, Insert, Erase, Select, Standalone };
 enum class ShelfSymbol {
     Board, Screen, Hand, Pen, Laser, Cursor, Eraser, PointEraser, Selection, Lasso, Line, Rectangle, Ellipse, Text,
     Undo, Redo, File, Folder, Save, SaveAs, Screenshot, Export, Trash, Clear, Settings, Exit,
-    Width, Palette, Switch, Pressure, Fit, Previous, Next, Add, Insert, Image, Paste
+    Width, Palette, Switch, Pressure, Fit, Previous, Next, Add, Insert, Image, PdfPage, Paste
 };
 
 QIcon shelfIcon(ShelfSymbol symbol)
@@ -140,7 +148,7 @@ QIcon shelfIcon(ShelfSymbol symbol)
         QPainter painter(&image);
         painter.setRenderHint(QPainter::Antialiasing);
         const bool destructive = symbol == ShelfSymbol::Exit || symbol == ShelfSymbol::Clear || symbol == ShelfSymbol::Trash;
-        const QColor ink = destructive ? QColor(154, 63, 75) : QColor(34, 72, 65);
+        const QColor ink = destructive ? QColor(154, 63, 75) : theme::Ink;
         painter.setPen(QPen(ink, 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         const auto line = [&painter](std::initializer_list<QPointF> points) {
             painter.drawPolyline(points.begin(), static_cast<int>(points.size()));
@@ -339,6 +347,14 @@ QIcon shelfIcon(ShelfSymbol symbol)
             painter.drawRoundedRect(QRectF(5, 5, 14, 16), 2, 2);
             painter.drawRoundedRect(QRectF(8, 3, 8, 4.5), 1.5, 1.5);
             line({{9, 15}, {15, 15}});
+            break;
+        case ShelfSymbol::PdfPage:
+            line({{13, 21}, {5, 21}, {5, 3}, {14, 3}, {19, 8}, {19, 13}});
+            line({{14, 3}, {14, 8}, {19, 8}});
+            line({{8.5, 12}, {14, 12}});
+            line({{8.5, 16}, {12, 16}});
+            line({{15.5, 18.5}, {22, 18.5}});
+            line({{18.75, 15.25}, {18.75, 21.75}});
             break;
         case ShelfSymbol::Image:
             painter.drawRoundedRect(QRectF(3, 4, 18, 16), 2.5, 2.5);
@@ -946,10 +962,7 @@ protected:
             background.fillRect(rect(), Qt::transparent);
             background.setRenderHint(QPainter::Antialiasing);
             background.setPen(Qt::NoPen);
-            QLinearGradient wash(0, 0, 0, height());
-            wash.setColorAt(0, QColor(255, 255, 255, 175));
-            wash.setColorAt(1, QColor(241, 250, 247, 168));
-            background.setBrush(wash);
+            background.setBrush(QColor(250, 253, 251, 187));
             background.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), ToolMenuRadius, ToolMenuRadius);
             background.setCompositionMode(QPainter::CompositionMode_SourceOver);
             background.setBrush(QColor(195, 229, 216, 180));
@@ -1279,32 +1292,19 @@ protected:
         QFrame::paintEvent(event);
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        if (parentWidget()) {
-            const auto panel = QRectF(rect()).adjusted(3.5, 2.5, -3.5, -6.5);
-            const qreal radius = collapsed_ ? 13 : 18;
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor(28, 68, 59, 14));
-            painter.drawRoundedRect(panel.adjusted(-2, 1, 2, 5), radius + 2, radius + 2);
-            painter.setBrush(QColor(28, 68, 59, 19));
-            painter.drawRoundedRect(panel.adjusted(-1, 1, 1, 2), radius + 1, radius + 1);
-            QLinearGradient wash(panel.topLeft(), panel.bottomLeft());
-            wash.setColorAt(0, QColor(255, 255, 255, 198));
-            wash.setColorAt(1, QColor(245, 251, 248, 178));
-            painter.setPen(QColor(164, 196, 186, 213));
-            painter.setBrush(wash);
-            painter.drawRoundedRect(panel, radius, radius);
-        } else {
-            painter.setPen(QColor(154, 184, 175, 166));
-            painter.setBrush(QColor(252, 255, 254, 188));
-            for (auto *tile : findChildren<QToolButton *>(QString(), Qt::FindDirectChildrenOnly)) {
-                if (tile->isVisible())
-                    painter.drawRoundedRect(QRectF(tile->geometry()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
-            }
-        }
+        const auto panel = parentWidget() ? QRectF(rect()).adjusted(3.5, 2.5, -3.5, -6.5)
+                                          : QRectF(rect()).adjusted(0.5, 0.5, -0.5, -3.5);
+        const qreal radius = collapsed_ ? 13 : 17;
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(29, 42, 38, 20));
+        painter.drawRoundedRect(panel.translated(0, 2), radius, radius);
+        painter.setPen(QColor(183, 203, 194, 218));
+        painter.setBrush(QColor(252, 254, 253, 186));
+        painter.drawRoundedRect(panel, radius, radius);
         if (dragHandle_ && dragHandle_->isVisible()) {
             const auto handle = QRectF(dragHandle_->geometry()).adjusted(0.5, 7.5, -0.5, -7.5);
-            painter.setPen(QColor(130, 163, 154, 95));
-            painter.setBrush(QColor(226, 239, 234, 192));
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(215, 232, 223, 196));
             painter.drawRoundedRect(handle, 9, 9);
         }
     }
@@ -1500,6 +1500,11 @@ void addShelfDivider(QBoxLayout &layout, QWidget *parent, int height)
     layout.addWidget(divider, 0, Qt::AlignVCenter);
 }
 
+struct CanvasProject {
+    QString path;
+    ProjectRecovery recovery;
+};
+
 class CanvasFabricWindow final : public QWidget {
 public:
     explicit CanvasFabricWindow(PenInput &input)
@@ -1514,6 +1519,8 @@ public:
         })
     {
         const QSettings settings;
+        automaticRecovery_ = settings.value(QStringLiteral("project/automaticRecovery"), true).toBool();
+        recoveryDirectory_ = QDir(projectRecoveryDirectory());
         brushWidth_ = std::clamp(settings.value(QStringLiteral("brush/maximumWidth"), brushWidth_).toInt(), 1, 60);
         const QColor savedColor(settings.value(QStringLiteral("brush/customColor")).toString());
         if (savedColor.isValid())
@@ -1530,6 +1537,9 @@ public:
         BoardDocument initial;
         initial.pages[0].background = WhiteBoard;
         board_->setDocument(std::move(initial));
+        auto &boardProject = projects_[board_];
+        boardProject.recovery.setFolder(recoveryDirectory_.filePath(QStringLiteral("Whiteboard")));
+        boardProject.recovery.restore(*board_, false);
         auto *boardToolbar = new FloatingShelf(input_, this);
         boardToolbar->setWindowTitle(uiText("白板工具栏"));
         boardToolbar->moveShelf = [this, boardToolbar](QPoint point) {
@@ -1616,13 +1626,28 @@ public:
             return item;
         };
         previous_ = addPageButton(QStringLiteral("‹"), uiText("上一页"), ShelfSymbol::Previous);
-        pageNumber_ = new QLabel(pages_);
-        pageNumber_->setAlignment(Qt::AlignCenter);
-        pageNumber_->setMinimumWidth(46);
+        pageNumber_ = new QToolButton(pages_);
+        pageNumber_->setObjectName(QStringLiteral("toggleBoardPages"));
+        pageNumber_->setCheckable(true);
+        pageNumber_->setMinimumWidth(55);
+        pageNumber_->setFixedHeight(30);
+        pageNumber_->setToolTip(uiText("管理板页"));
+        pageNumber_->setAccessibleName(uiText("管理板页"));
         row->addWidget(pageNumber_);
         next_ = addPageButton(QStringLiteral("›"), uiText("下一页"), ShelfSymbol::Next);
         auto *append = addPageButton(QStringLiteral("＋"), uiText("新增板页"), ShelfSymbol::Add);
         append->setObjectName(QStringLiteral("appendPage"));
+        pagePanel_ = new PagePanel(*board_, this);
+        pagePanel_->hide();
+        pagePanel_->closePanel = [this] { pageNumber_->setChecked(false); };
+        connect(pageNumber_, &QToolButton::toggled, this, [this](bool opened) {
+            if (opened)
+                pagePanel_->synchronize();
+            pagePanel_->setVisible(opened);
+            positionBoardControls();
+            if (!opened)
+                board_->setFocus();
+        });
         connect(append, &QToolButton::clicked, this, [this] { board_->appendPage(); });
         connect(previous_, &QToolButton::clicked, this, [this] { board_->setPageIndex(board_->pageIndex() - 1); });
         connect(next_, &QToolButton::clicked, this, [this] { board_->setPageIndex(board_->pageIndex() + 1); });
@@ -1632,6 +1657,13 @@ public:
         connect(qApp, &QGuiApplication::screenRemoved, this, [this] { refreshScreens(); });
         connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { releaseDesktop(); });
         board_->changed = [this] { updateControls(); };
+        recoveryTimer_.setInterval(15'000);
+        connect(&recoveryTimer_, &QTimer::timeout, this, [this] {
+            if (automaticRecovery_)
+                for (auto &[surface, project] : projects_)
+                    project.recovery.synchronize(*surface);
+        });
+        recoveryTimer_.start();
         refreshScreens();
         applyBrush();
         updateControls();
@@ -1668,9 +1700,18 @@ protected:
 
     void closeEvent(QCloseEvent *event) override
     {
-        if (!discardOrSave()) {
-            event->ignore();
-            return;
+        for (auto &[surface, project] : projects_) {
+            if (!discardOrSave(*surface, project)) {
+                event->ignore();
+                return;
+            }
+        }
+        recoveryTimer_.stop();
+        for (auto &[surface, project] : projects_) {
+            if (surface->modified())
+                project.recovery.remove();
+            else if (automaticRecovery_)
+                project.recovery.synchronize(*surface, true);
         }
         releaseDesktop();
         boardShelf_.frame->hide();
@@ -1889,6 +1930,9 @@ private:
         insert->addAction(shelfIcon(ShelfSymbol::Image), uiText("图片…"), this, [this] {
             QTimer::singleShot(0, this, [this] { insertImage(); });
         });
+        insert->addAction(shelfIcon(ShelfSymbol::PdfPage), uiText("PDF 页面…"), this, [this] {
+            QTimer::singleShot(0, this, [this] { insertPdf(); });
+        });
         auto *paste = insert->addAction(shelfIcon(ShelfSymbol::Paste), uiText("粘贴"), this, [this] {
             pasteIntoCanvas();
         });
@@ -1899,7 +1943,11 @@ private:
         addWidthPanel(*erase, true);
         erase->addSeparator();
         erase->addAction(shelfIcon(ShelfSymbol::Clear), desktop ? uiText("清空屏幕批注") : uiText("清空当前板页"),
-                         this, [this] { canvas().clearPage(); });
+                         this, [this] {
+            canvas().clearPage();
+            if (onDesktop_)
+                chooseTool(Tool::Pen);
+        });
         shelf.select = drawingButton(uiText("框选 ▾"), ShelfSymbol::Selection);
         toolMenu(shelf.select, ToolGroup::Select, {Tool::RectangleSelection, Tool::Lasso});
         auto *paletteDivider = draw->addSeparator();
@@ -1941,18 +1989,16 @@ private:
         connect(shelf.redo, &QToolButton::clicked, this, [this] { canvas().redo(); });
         addShelfDivider(*actions, frame, 28);
         auto *files = instantMenu(actionButton(uiText("文件 ▾"), ShelfSymbol::File));
-        if (!desktop) {
-            addMenuSection(*files, uiText("工程"));
-            files->addAction(shelfIcon(ShelfSymbol::Folder), uiText("打开工程…"), this, [this] { openProject(); });
-            files->addAction(shelfIcon(ShelfSymbol::Save), uiText("保存工程"), this, [this] { saveProject(); });
-            files->addAction(shelfIcon(ShelfSymbol::SaveAs), uiText("工程另存为…"), this, [this] { saveProject(true); });
-            files->addSeparator();
-            addMenuSection(*files, uiText("导出"));
-        }
+        addMenuSection(*files, uiText("工程"));
+        files->addAction(shelfIcon(ShelfSymbol::Folder), uiText("打开工程…"), this, [this] { openProject(); });
+        files->addAction(shelfIcon(ShelfSymbol::Save), uiText("保存工程"), this, [this] { saveProject(); });
+        files->addAction(shelfIcon(ShelfSymbol::SaveAs), uiText("工程另存为…"), this, [this] { saveProject(true); });
+        files->addSeparator();
+        addMenuSection(*files, uiText("导出"));
         files->addAction(shelfIcon(ShelfSymbol::Screenshot), uiText("截图保存 PNG…"), this, [this] {
             QTimer::singleShot(0, this, [this] { screenshot(); });
         });
-        files->addAction(shelfIcon(ShelfSymbol::Export), uiText("导出单页 PDF…"), this, [this] {
+        files->addAction(shelfIcon(ShelfSymbol::Export), uiText("导出 PDF…"), this, [this] {
             QTimer::singleShot(0, this, [this] { exportPdf(); });
         });
         if (!desktop) {
@@ -1973,6 +2019,22 @@ private:
             shelf.screens = createOptionPanel();
             settings->addPanelEntry(shelfIcon(ShelfSymbol::Screen), uiText("批注显示器"), shelf.screens->parentWidget());
         }
+        settings->addSeparator();
+        auto *recovery = settings->addAction(shelfIcon(ShelfSymbol::Save), uiText("自动保存恢复副本"));
+        recovery->setCheckable(true);
+        connect(settings, &QMenu::aboutToShow, recovery, [this, recovery] { recovery->setChecked(automaticRecovery_); });
+        connect(recovery, &QAction::triggered, this, [this](bool checked) {
+            automaticRecovery_ = checked;
+            QSettings().setValue(QStringLiteral("project/automaticRecovery"), checked);
+            if (checked)
+                for (auto &[surface, project] : projects_)
+                    project.recovery.synchronize(*surface);
+        });
+        settings->addAction(shelfIcon(ShelfSymbol::Folder), uiText("打开恢复副本文件夹"), this, [this] {
+            const auto &folder = projects_.at(&canvas()).recovery.folder();
+            if (QDir().mkpath(folder))
+                QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
+        });
         settings->addSeparator();
         addMenuSection(*settings, uiText("画笔与输入"));
         settings->addAction(shelfIcon(ShelfSymbol::Pressure), uiText("压感试写和侧键绑定…"), this, [this] {
@@ -2063,11 +2125,14 @@ private:
             zoomStatus_->setToolTip(visibleTool + u'\n' + canvas().pressureStatus() + uiText("\n按住鼠标中键拖动画布"));
             const auto count = board_->document().pages.size();
             pageNumber_->setText(QStringLiteral("%1 / %2").arg(board_->pageIndex() + 1).arg(count));
+            if (pagePanel_->isVisible())
+                pagePanel_->synchronize();
             previous_->setEnabled(board_->pageIndex() > 0);
             next_->setEnabled(board_->pageIndex() + 1 < count);
             const bool modified = board_->modified();
             setWindowModified(modified);
-            auto title = projectPath_.isEmpty() ? uiText("未命名白板") : QFileInfo(projectPath_).completeBaseName();
+            const auto &path = projects_.at(board_).path;
+            auto title = path.isEmpty() ? uiText("未命名白板") : QFileInfo(path).completeBaseName();
             if (modified)
                 title += QStringLiteral(" *");
             const auto visibleTitle = documentTitle_->fontMetrics().elidedText(title, Qt::ElideMiddle, 240);
@@ -2112,6 +2177,15 @@ private:
         }
         pages_->move(pagePosition);
         pages_->raise();
+        if (pagePanel_ && pagePanel_->isVisible()) {
+            const int panelWidth = std::min(316, std::max(1, area.width() - 2 * pageInset));
+            const int room = pagePosition.y() - visibleTop.y() - 28;
+            const int panelHeight = std::min(465, std::max(150, room));
+            const int panelX = std::max(visibleTop.x(), visibleEnd.x() - pageInset - panelWidth);
+            const int panelY = std::max(visibleTop.y() + 8, pagePosition.y() - panelHeight - 9);
+            pagePanel_->setGeometry(panelX, panelY, panelWidth, panelHeight);
+            pagePanel_->raise();
+        }
         documentBadge_->move(visibleTop + QPoint(pageInset, 18));
         documentBadge_->raise();
     }
@@ -2421,55 +2495,99 @@ private:
         return menu.addPanelEntry(shelfIcon(ShelfSymbol::Palette), uiText("更改自定义色"), layout->parentWidget(), reset);
     }
 
-    bool discardOrSave()
+    auto pauseAnnotationForDialog()
     {
-        board_->finishTextEdit();
-        if (!board_->modified())
+        auto *surface = onDesktop_ ? desktop_ : nullptr;
+        if (surface && annotationDialogDepth_++ == 0) {
+            desktopPenSwitch_.stop();
+            surface->setDesktopCapture(false);
+        }
+        return qScopeGuard([this, surface] {
+            if (surface && --annotationDialogDepth_ == 0 && onDesktop_ && desktop_)
+                updateDesktopCapture();
+        });
+    }
+
+    bool discardOrSave(BoardCanvas &surface, CanvasProject &project)
+    {
+        surface.finishTextEdit();
+        if (!surface.modified())
             return true;
-        const auto result = QMessageBox::question(activeWindow(), uiText("保存工程"), uiText("当前板书有未保存的改动。"),
+        const auto pause = pauseAnnotationForDialog();
+        const auto message = &surface == board_ ? uiText("当前板书有未保存的改动。") : uiText("当前批注有未保存的改动。");
+        const auto result = QMessageBox::question(activeWindow(), uiText("保存工程"), message,
             QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
-        return result == QMessageBox::Discard || (result == QMessageBox::Save && saveProject());
+        return result == QMessageBox::Discard || (result == QMessageBox::Save && saveProject(surface, project, false));
     }
 
     bool saveProject(bool rename = false)
     {
-        board_->finishTextEdit();
-        auto path = projectPath_;
+        auto &surface = canvas();
+        return saveProject(surface, projects_.at(&surface), rename);
+    }
+
+    bool saveProject(BoardCanvas &surface, CanvasProject &project, bool rename)
+    {
+        const auto pause = pauseAnnotationForDialog();
+        surface.finishTextEdit();
+        auto path = project.path;
         if (rename || path.isEmpty()) {
             const auto title = rename ? uiText("工程另存为") : uiText("保存工程");
-            const auto suggested = path.isEmpty() ? QStringLiteral("CanvasFabric.canvasfabric") : path;
+            const auto suggested = path.isEmpty() ? (&surface == board_ ? QStringLiteral("CanvasFabric.canvasfabric")
+                : QStringLiteral("CanvasFabric-Annotations.canvasfabric")) : path;
             path = chooseCanvasFile(activeWindow(), title, suggested, uiText("CanvasFabric 工程 (*.canvasfabric)"),
                                     QFileDialog::AcceptSave, QStringLiteral("canvasfabric"));
         }
         if (path.isEmpty())
             return false;
+        const bool reserved = std::any_of(projects_.cbegin(), projects_.cend(), [&path](const auto &entry) {
+            return entry.second.recovery.isSnapshot(path);
+        });
+        if (reserved) {
+            QMessageBox::warning(activeWindow(), uiText("保存失败"), uiText("请为正式工程选择其他文件名。"));
+            return false;
+        }
         QString error;
-        if (!saveBoard(path, board_->document(), error)) {
+        if (!saveBoard(path, surface.document(), error)) {
             QMessageBox::warning(activeWindow(), uiText("保存失败"), error);
             return false;
         }
-        projectPath_ = path;
-        board_->markSaved();
+        project.path = path;
+        project.recovery.remove();
+        surface.markSaved();
         return true;
     }
 
     void openProject()
     {
-        if (!discardOrSave())
-            return;
-        const auto path = chooseCanvasFile(this, uiText("打开工程"), {},
+        auto &surface = canvas();
+        auto &project = projects_.at(&surface);
+        const bool annotation = &surface != board_;
+        const auto pause = pauseAnnotationForDialog();
+        const auto path = chooseCanvasFile(activeWindow(), uiText("打开工程"), {},
                                            uiText("CanvasFabric 工程 (*.canvasfabric)"), QFileDialog::AcceptOpen);
         if (path.isEmpty())
             return;
         QString error;
         auto document = openBoard(path, error);
         if (!document) {
-            QMessageBox::warning(this, uiText("打开失败"), error);
+            QMessageBox::warning(activeWindow(), uiText("打开失败"), error);
             return;
         }
-        projectPath_ = path;
-        board_->setDocument(std::move(*document));
-        board_->setFocus();
+        if (annotation && (document->pages.size() != 1 || document->pages.first().background.alpha() != 0)) {
+            QMessageBox::warning(activeWindow(), uiText("打开失败"), uiText("请在屏幕批注中打开单页透明的批注工程。"));
+            return;
+        }
+        if (!discardOrSave(surface, project))
+            return;
+        const bool recovery = std::any_of(projects_.cbegin(), projects_.cend(), [&path](const auto &entry) {
+            return entry.second.recovery.isSnapshot(path);
+        });
+        project.recovery.remove();
+        project.path = recovery ? QString{} : path;
+        surface.setDocument(std::move(*document), !recovery);
+        if (!annotation)
+            surface.setFocus();
     }
 
     void insertImage()
@@ -2491,12 +2609,40 @@ private:
             QMessageBox::warning(activeWindow(), uiText("无法插入图片"), error);
             return;
         }
-        if (!canvas().insertImage(std::move(image))) {
-            QMessageBox::warning(activeWindow(), uiText("无法插入图片"), uiText("工程中的图片已达到容量上限。"));
+        if (!insertImageObject(std::move(image), uiText("无法插入图片")))
             return;
-        }
         restore.dismiss();
+    }
+
+    bool insertImageObject(QImage image, const QString &errorTitle)
+    {
+        if (!canvas().insertImage(std::move(image))) {
+            QMessageBox::warning(activeWindow(), errorTitle, uiText("工程中的图片已达到容量上限。"));
+            return false;
+        }
         chooseTool(onDesktop_ ? selectionTool_ : Tool::Cursor);
+        return true;
+    }
+
+    void insertPdf()
+    {
+        const auto pause = pauseAnnotationForDialog();
+        auto *target = &canvas();
+        const auto path = chooseCanvasFile(activeWindow(), uiText("插入 PDF"), {}, uiText("PDF 文件 (*.pdf)"), QFileDialog::AcceptOpen);
+        if (path.isEmpty())
+            return;
+        target->finishTextEdit();
+        const auto revision = target->revision();
+        std::optional<BoardDocument> project;
+        if (target == board_)
+            project = target->document();
+        auto selection = choosePdfPages(activeWindow(), path, std::move(project));
+        if (target != &canvas() || target->revision() != revision)
+            return;
+        if (!selection.pages.isEmpty())
+            target->insertPages(std::move(selection.pages));
+        else if (!selection.image.isNull())
+            insertImageObject(std::move(selection.image), uiText("无法插入 PDF"));
     }
 
     void pasteIntoCanvas(std::optional<QPointF> target = {})
@@ -2567,6 +2713,7 @@ private:
     {
         if (onDesktop_)
             return;
+        pageNumber_->setChecked(false);
         auto *screen = windowHandle() ? windowHandle()->screen() : QGuiApplication::primaryScreen();
         if (screen)
             desktopScreenName_ = screen->name();
@@ -2611,6 +2758,10 @@ private:
         auto &surface = desktopCanvases_[screen->name()];
         if (!surface) {
             surface = std::make_unique<BoardCanvas>(input_, nullptr, true);
+            const auto screenId = QCryptographicHash::hash(screen->name().toUtf8(), QCryptographicHash::Sha256).toHex().left(12);
+            auto &project = projects_[surface.get()];
+            project.recovery.setFolder(recoveryDirectory_.filePath(QStringLiteral("Annotation-") + QString::fromLatin1(screenId)));
+            project.recovery.restore(*surface, true);
             surface->changed = [this] { updateControls(); };
             surface->trackPenPosition = [this](const PenSample &sample) {
                 desktopPenSwitch_.penPosition(sample);
@@ -2630,6 +2781,8 @@ private:
 
     void updateDesktopCapture()
     {
+        if (annotationDialogDepth_ > 0)
+            return;
         const bool capture = desktopTool_ != Tool::Cursor;
         if (!capture)
             releaseHotkey();
@@ -2775,6 +2928,9 @@ private:
     BoardCanvas *board_ = nullptr;
     BoardCanvas *desktop_ = nullptr;
     std::map<QString, std::unique_ptr<BoardCanvas>> desktopCanvases_;
+    std::map<BoardCanvas *, CanvasProject> projects_;
+    QDir recoveryDirectory_;
+    QTimer recoveryTimer_;
     std::unique_ptr<FloatingShelf> floating_;
     Shelf boardShelf_;
     Shelf desktopShelf_;
@@ -2784,7 +2940,8 @@ private:
     QToolButton *previous_ = nullptr;
     QToolButton *next_ = nullptr;
     QLabel *zoomStatus_ = nullptr;
-    QLabel *pageNumber_ = nullptr;
+    QToolButton *pageNumber_ = nullptr;
+    PagePanel *pagePanel_ = nullptr;
     InputMode boardMode_ = InputMode::Hand;
     InputMode desktopMode_ = InputMode::Hand;
     Tool desktopTool_ = Tool::Cursor;
@@ -2795,12 +2952,13 @@ private:
     bool onDesktop_ = false;
     bool autoBoardInput_ = true;
     bool autoDesktopInput_ = true;
+    bool automaticRecovery_ = true;
     bool escapeRegistered_ = false;
+    int annotationDialogDepth_ = 0;
     int brushWidth_ = 7;
     QColor customColor_ = QColor(92, 69, 178);
     QColor laserColor_ = DefaultLaserColor;
     int eraserRadius_ = 14;
-    QString projectPath_;
     QString desktopScreenName_;
     std::optional<QPoint> boardShelfOffset_;
     QHash<QString, QPoint> desktopShelfPositions_;
@@ -2823,6 +2981,7 @@ int main(int argc, char *argv[])
 
     QApplication app(argc, argv);
     canvasfabric::initializeUiLanguage(app);
+    app.setWindowIcon(QIcon(QStringLiteral(":/assets/canvasfabric.ico")));
     if (!instance) {
         QMessageBox::warning(nullptr, canvasfabric::uiText("CanvasFabric 无法启动"),
                              canvasfabric::uiText("无法检查是否已有运行中的实例。Windows 错误 %1。").arg(instanceError));

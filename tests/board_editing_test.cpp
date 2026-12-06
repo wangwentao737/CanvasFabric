@@ -1,10 +1,13 @@
 #include "../src/board_canvas.h"
 #include "../src/board_export.h"
+#include "../src/pdf_import.h"
+#include "../src/project_recovery.h"
 
 #include <QApplication>
 #include <QBuffer>
 #include <QClipboard>
 #include <QDebug>
+#include <QDir>
 #include <QFile>
 #include <QInputMethodEvent>
 #include <QLabel>
@@ -12,6 +15,8 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
+#include <QPainter>
+#include <QPdfWriter>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QToolButton>
@@ -19,6 +24,7 @@
 #include <QTest>
 
 #include <algorithm>
+#include <future>
 #include <initializer_list>
 
 namespace canvasfabric {
@@ -356,6 +362,78 @@ public:
         return true;
     }
 
+    static bool penCursorUsesDrawingColor(PenInput &pen)
+    {
+        const QColor red(219, 43, 57);
+        const QColor green(0, 143, 96);
+        for (const bool desktop : {false, true}) {
+            BoardCanvas canvas(pen, nullptr, desktop);
+            canvas.resize(640, 360);
+            canvas.setTool(Tool::Pen);
+            if (desktop)
+                canvas.setDesktopCapture(true);
+            canvas.show();
+            QCoreApplication::processEvents();
+            PenSample hover;
+            hover.phase = PenPhase::Hover;
+            hover.device = 5;
+            hover.pointer = 71;
+            hover.local = {200, 135};
+            const auto colorAtTip = [&] {
+                const auto frame = canvas.grab();
+                return frame.toImage().pixelColor((hover.local * frame.devicePixelRatio()).toPoint());
+            };
+            canvas.setSwatch(red);
+            if (canvas.cursor().shape() != Qt::ArrowCursor)
+                return false;
+            canvas.onPen(hover);
+            if (colorAtTip() != red)
+                return false;
+            canvas.setBrushColor(green);
+            if (colorAtTip() != green)
+                return false;
+            canvas.setTool(Tool::Rectangle);
+            canvas.onPen(hover);
+            if (colorAtTip() != green)
+                return false;
+            canvas.setTool(Tool::Laser);
+            canvas.setLaserColor(red);
+            canvas.onPen(hover);
+            if (colorAtTip() != red)
+                return false;
+            canvas.setLaserColor(green);
+            if (colorAtTip() != green)
+                return false;
+
+            if (!desktop) {
+                canvas.setTool(Tool::Pen);
+                const auto keepsContrast = [&](const QColor &ink, const QColor &background) {
+                    canvas.setBackground(background);
+                    canvas.setSwatch(ink);
+                    canvas.onPen(hover);
+                    const auto frame = canvas.grab();
+                    const auto center = (hover.local * frame.devicePixelRatio()).toPoint();
+                    const auto pixels = frame.toImage();
+                    const int radius = qRound(5 * frame.devicePixelRatio());
+                    for (int y = center.y() - radius; y <= center.y() + radius; ++y) {
+                        for (int x = center.x() - radius; x <= center.x() + radius; ++x) {
+                            if (std::abs(pixels.pixelColor(x, y).lightness() - background.lightness()) > 90)
+                                return pixels.pixelColor(center) == ink;
+                        }
+                    }
+                    return false;
+                };
+                if (!keepsContrast(Qt::white, Qt::white) || !keepsContrast(Qt::black, Qt::black))
+                    return false;
+            }
+            hover.phase = PenPhase::Cancel;
+            canvas.onPen(hover);
+            if (canvas.penCursor_ || canvas.cursor().shape() != Qt::ArrowCursor)
+                return false;
+        }
+        return true;
+    }
+
     static bool insertedImagesRemainEditableAndExportable(PenInput &pen)
     {
         QTemporaryDir files;
@@ -578,6 +656,198 @@ public:
         send(PenPhase::Move, moved + QPointF(9, 9));
         send(PenPhase::Up, moved + QPointF(9, 9));
         return canvas.selection_ == QSet<QUuid>{image.id};
+    }
+
+    static bool projectRecoveryKeepsLatestTen(PenInput &pen)
+    {
+        QTemporaryDir files;
+        if (!files.isValid())
+            return false;
+        const auto originalPath = files.filePath(QStringLiteral("original.canvasfabric"));
+        QString error;
+        BoardCanvas whiteboard(pen);
+        BoardCanvas annotations(pen, nullptr, true);
+        if (!saveBoard(originalPath, whiteboard.document(), error))
+            return false;
+        ProjectRecovery board;
+        ProjectRecovery overlay;
+        board.setFolder(files.filePath(QStringLiteral("Whiteboard")));
+        overlay.setFolder(files.filePath(QStringLiteral("Annotation")));
+        QImage picture(24, 20, QImage::Format_ARGB32);
+        picture.fill(Qt::red);
+        if (!annotations.insertImage(picture) || !overlay.synchronize(annotations, true))
+            return false;
+        for (int i = 0; i < 12; ++i) {
+            whiteboard.setBackground(QColor(80 + i, 100, 110));
+            if (!board.synchronize(whiteboard, true))
+                return false;
+        }
+        const QStringList filter{QStringLiteral("backup-*.canvasfabric")};
+        if (QDir(board.folder()).entryList(filter, QDir::Files).size() != 10
+            || QDir(overlay.folder()).entryList(filter, QDir::Files).size() != 1)
+            return false;
+        const auto original = openBoard(originalPath, error);
+        if (!original || original->pages.first().background != Qt::white)
+            return false;
+        BoardCanvas reopened(pen);
+        BoardCanvas reopenedOverlay(pen, nullptr, true);
+        if (!board.restore(reopened, false) || !overlay.restore(reopenedOverlay, true)
+            || !reopened.modified() || !reopenedOverlay.modified() || reopened.page().background != QColor(91, 100, 110)
+            || reopenedOverlay.page().background.alpha() != 0 || reopenedOverlay.page().objects.size() != 1
+            || !board.synchronize(reopened, true) || !board.remove() || board.restore(reopened, false))
+            return false;
+        return QDir(board.folder()).entryList(filter, QDir::Files).size() == 10;
+    }
+
+    static bool insertsSelectedPdfPage(PenInput &pen)
+    {
+        QTemporaryDir files;
+        if (!files.isValid())
+            return false;
+        const auto path = files.filePath(QStringLiteral("两页.pdf"));
+        {
+            QPdfWriter writer(path);
+            QPainter painter(&writer);
+            if (!painter.isActive())
+                return false;
+            painter.fillRect(painter.viewport(), Qt::red);
+            if (!writer.newPage())
+                return false;
+            painter.fillRect(painter.viewport(), Qt::green);
+        }
+        const auto [preview, result] = std::async(std::launch::async, [&path] {
+            return std::pair{readPdfPage(path, 1, PdfRenderQuality::Preview), readPdfPage(path, 1)};
+        }).get();
+        if (preview.pageCount != 2 || preview.image.isNull() || std::max(preview.image.width(), preview.image.height()) > 900
+            || result.pageCount != 2 || result.image.isNull() || result.image.height() <= preview.image.height()
+            || preview.image.pixelColor(preview.image.rect().center()) != Qt::green
+            || result.image.pixelColor(result.image.rect().center()) != Qt::green) {
+            qWarning() << "PDF preview and full page" << preview.pageCount << preview.image.size()
+                       << result.pageCount << result.image.size();
+            return false;
+        }
+        BoardCanvas canvas(pen);
+        if (!canvas.insertImage(result.image) || !canvas.hasSelection())
+            return false;
+        const auto project = files.filePath(QStringLiteral("pdf-page.canvasfabric"));
+        QString error;
+        if (!saveBoard(project, canvas.document(), error))
+            return false;
+        const auto restored = openBoard(project, error);
+        return restored && restored->pages.first().objects.first().kind == ObjectKind::Image;
+    }
+
+    static bool boardPagesAndPdfBatchesRoundTrip(PenInput &pen)
+    {
+        QTemporaryDir files;
+        if (!files.isValid())
+            return false;
+        const auto input = files.filePath(QStringLiteral("讲义.pdf"));
+        {
+            QPdfWriter writer(input);
+            writer.setPageSize(QPageSize(QPageSize::A5));
+            QPainter painter(&writer);
+            if (!painter.isActive())
+                return false;
+            for (auto color : {Qt::red, Qt::green, Qt::blue}) {
+                if (color != Qt::red && !writer.newPage())
+                    return false;
+                painter.fillRect(painter.viewport(), color);
+            }
+        }
+
+        BoardCanvas board(pen);
+        const auto original = board.page().id;
+        const auto result = std::async(std::launch::async, [&] {
+            const BoardDocument project;
+            const auto canceled = readPdfPages(input, 0, 2, project, [](int done) { return done < 1; });
+            if (!canceled.pages.isEmpty() || !canceled.error.isEmpty())
+                return PdfBatchResult{};
+            auto full = project;
+            BoardObject image;
+            image.kind = ObjectKind::Image;
+            image.image = QImage(1024, 1024, QImage::Format_RGB32);
+            for (int index = 0; index < 64; ++index)
+                full.pages.first().objects.append(image);
+            const auto overBudget = readPdfPages(input, 0, 2, full, [](int) { return true; });
+            if (!overBudget.pages.isEmpty() || overBudget.error.isEmpty())
+                return PdfBatchResult{};
+            return readPdfPages(input, 1, 2, project, [](int) { return true; });
+        }).get();
+        if (result.pages.size() != 2 || !result.error.isEmpty()) {
+            qWarning() << "Batch import" << result.pages.size() << result.error;
+            return false;
+        }
+        const auto pixel = [](const BoardPage &page) {
+            const auto &image = page.objects.first().image;
+            return image.pixelColor(image.rect().center());
+        };
+        if (pixel(result.pages.at(0)) != Qt::green || pixel(result.pages.at(1)) != Qt::blue
+            || result.pages.at(0).size.width() >= result.pages.at(0).size.height()) {
+            qWarning() << "Batch range content" << result.pages.at(0).size << pixel(result.pages.at(0)) << pixel(result.pages.at(1));
+            return false;
+        }
+        board.insertPages(result.pages);
+        if (board.document().pages.size() != 3 || board.pageIndex() != 1)
+            return false;
+        board.undo();
+        if (board.document().pages.size() != 1 || board.page().id != original)
+            return false;
+        board.redo();
+        board.setPageIndex(1);
+        const auto greenId = board.page().id;
+        const auto greenObjectId = board.page().objects.first().id;
+        QString error;
+        if (!board.duplicatePage(error) || board.page().id == greenId || board.page().objects.first().id == greenObjectId) {
+            qWarning() << "Duplicate page" << error;
+            return false;
+        }
+        const auto duplicate = board.page().id;
+        board.renamePage(duplicate, QStringLiteral("批注讲义"));
+        board.movePage(2, 3);
+        if (board.pageIndex() != 3 || board.page().id != duplicate || board.page().name != QStringLiteral("批注讲义"))
+            return false;
+        board.undo();
+        if (board.pageIndex() != 2 || board.page().id != duplicate)
+            return false;
+        board.redo();
+        const auto projectPath = files.filePath(QStringLiteral("讲义.canvasfabric"));
+        if (!saveBoard(projectPath, board.document(), error))
+            return false;
+        const auto restored = openBoard(projectPath, error);
+        if (!restored || restored->pages.size() != 4 || restored->pages.at(3).name != QStringLiteral("批注讲义")
+            || restored->pages.at(2).id != result.pages.at(1).id) {
+            qWarning() << "Page names and order after save" << error;
+            return false;
+        }
+
+        BoardPage wide;
+        wide.background = Qt::red;
+        const QList<ExportTile> tiles{{wide}, {restored->pages.at(3)}, {restored->pages.at(2)}};
+        const auto output = files.filePath(QStringLiteral("逐页导出.pdf"));
+        const auto collage = files.filePath(QStringLiteral("合排.pdf"));
+        if (!savePagedPdf(output, tiles, error) || !saveSinglePdf(collage, tiles, error))
+            return false;
+        return std::async(std::launch::async, [&] {
+            const auto landscape = readPdfPage(output, 0, PdfRenderQuality::Preview);
+            const auto portrait = readPdfPage(output, 1, PdfRenderQuality::Preview);
+            const auto last = readPdfPage(output, 2, PdfRenderQuality::Preview);
+            const auto matches = [](const QImage &image, QColor expected) {
+                if (image.isNull())
+                    return false;
+                const auto color = image.pixelColor(image.rect().center());
+                return std::abs(color.red() - expected.red()) <= 3 && std::abs(color.green() - expected.green()) <= 3
+                    && std::abs(color.blue() - expected.blue()) <= 3;
+            };
+            const auto checked = landscape.pageCount == 3 && landscape.image.width() > landscape.image.height()
+                && portrait.image.width() < portrait.image.height() && matches(portrait.image, Qt::green)
+                && matches(last.image, Qt::blue)
+                && readPdfPage(collage).pageCount == 1;
+            if (!checked)
+                qWarning() << "Exported PDF" << landscape.pageCount << landscape.image.size() << portrait.image.size()
+                           << portrait.image.pixelColor(portrait.image.rect().center()) << last.image.pixelColor(last.image.rect().center());
+            return checked;
+        }).get();
     }
 
     static bool whiteboardSwitchesToCursorOnMouseInPenMode(PenInput &pen)
@@ -1389,6 +1659,7 @@ int main(int argc, char **argv)
     const bool laserFadePassed = laserTrailsFadeAndStayOutOfProjects(pen);
     const bool laserSideErasePassed = BoardEditingTest::desktopSideEraserClearsLaserWithoutErasingInk(pen);
     const bool selectionPointerPassed = BoardEditingTest::selectionCommandsKeepPenVisible(pen);
+    const bool penCursorColorPassed = BoardEditingTest::penCursorUsesDrawingColor(pen);
     const bool mousePanPassed = BoardEditingTest::middleMousePansOnlyWhiteboard(pen);
     const bool viewRenderPassed = BoardEditingTest::pannedAndZoomedInkMatchesAFullRedraw(pen);
     const bool textPassed = BoardEditingTest::textCanBeEnteredEditedAndExported(pen);
@@ -1396,6 +1667,9 @@ int main(int argc, char **argv)
     const bool imagePassed = BoardEditingTest::insertedImagesRemainEditableAndExportable(pen);
     const bool clipboardPassed = BoardEditingTest::clipboardContentPastesAsEditableObjects(pen);
     const bool imageLassoPassed = BoardEditingTest::desktopLassoSelectsRotatedImages(pen);
+    const bool recoveryPassed = BoardEditingTest::projectRecoveryKeepsLatestTen(pen);
+    const bool pdfImportPassed = BoardEditingTest::insertsSelectedPdfPage(pen);
+    const bool pdfBatchPassed = BoardEditingTest::boardPagesAndPdfBatchesRoundTrip(pen);
     const bool boardInputPassed = BoardEditingTest::whiteboardSwitchesToCursorOnMouseInPenMode(pen);
     if (!lassoPassed)
         qCritical("Lasso selection included the surrounding rectangle or failed to select the enclosed ink.");
@@ -1429,6 +1703,8 @@ int main(int argc, char **argv)
         qCritical("The desktop eraser side key failed to clear laser ink independently of board ink.");
     if (!selectionPointerPassed)
         qCritical("The pen marker or button hover failed on the selection commands in whiteboard or annotation mode.");
+    if (!penCursorColorPassed)
+        qCritical("The pen cursor did not follow its drawing color or lost contrast against the board.");
     if (!mousePanPassed)
         qCritical("Middle-mouse dragging did not pan the whiteboard without editing or panned desktop annotations.");
     if (!viewRenderPassed)
@@ -1443,10 +1719,17 @@ int main(int argc, char **argv)
         qCritical("Pasting external clipboard content did not preserve editable text or transparent images.");
     if (!imageLassoPassed)
         qCritical("Annotation lasso did not select and move only the intersecting rotated image.");
+    if (!recoveryPassed)
+        qCritical("Project recovery did not preserve and reopen the latest ten independent copies.");
+    if (!pdfImportPassed)
+        qCritical("The Windows PDF renderer did not import and persist the selected page.");
+    if (!pdfBatchPassed)
+        qCritical("Batch PDF import, board page actions, or paged PDF export failed.");
     if (!boardInputPassed)
         qCritical("Whiteboard pen and mouse did not switch between the remembered tool and cursor.");
     return lassoPassed && eraserPassed && intermittentSidePassed && recordedEraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
         && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed && sideLassoPreviewPassed
-        && laserFadePassed && laserSideErasePassed && selectionPointerPassed && mousePanPassed && viewRenderPassed
-        && textPassed && textBoxPassed && imagePassed && clipboardPassed && imageLassoPassed && boardInputPassed ? 0 : 1;
+        && laserFadePassed && laserSideErasePassed && selectionPointerPassed && penCursorColorPassed && mousePanPassed && viewRenderPassed
+        && textPassed && textBoxPassed && imagePassed && clipboardPassed && imageLassoPassed && boardInputPassed
+        && recoveryPassed && pdfImportPassed && pdfBatchPassed ? 0 : 1;
 }

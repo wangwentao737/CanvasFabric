@@ -1,6 +1,7 @@
 /.deps/
 /build/
 /dist/
+/CanvasFabric-Recovery/
 /CMakeUserPresets.json
 /CanvasFabric 白板开发文档.md
 /CanvasFabric 白板开发文档.docx

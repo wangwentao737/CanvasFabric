@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CanvasFabric VERSION 0.3.0 LANGUAGES CXX)
+project(CanvasFabric VERSION 0.3.1 LANGUAGES CXX)
 
 set(CMAKE_INSTALL_BINDIR "." CACHE PATH "Portable application directory")
 include(GNUInstallDirs)
@@ -13,7 +13,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent)
 
 add_library(canvasfabric_pen STATIC
     src/ui_language.cpp
@@ -33,13 +33,26 @@ add_library(canvasfabric_board STATIC
     src/board_document.h
     src/board_export.cpp
     src/board_export.h
+    src/pdf_import.cpp
+    src/pdf_import.h
+    src/pdf_import_dialog.cpp
+    src/pdf_import_dialog.h
+    src/page_panel.cpp
+    src/page_panel.h
+    src/project_recovery.cpp
+    src/project_recovery.h
     src/dialog_style.h
+    src/ui_theme.h
     src/pen_settings.cpp
     src/pen_settings.h
 )
-target_link_libraries(canvasfabric_board PUBLIC canvasfabric_pen)
+target_link_libraries(canvasfabric_board PUBLIC canvasfabric_pen PRIVATE Qt6::Concurrent windowsapp)
 
-qt_add_executable(CanvasFabric WIN32 src/main.cpp src/desktop_pen_switch.cpp src/desktop_pen_switch.h)
+qt_add_executable(CanvasFabric WIN32
+    src/main.cpp src/desktop_pen_switch.cpp src/desktop_pen_switch.h
+    assets/canvasfabric.rc
+)
+qt_add_resources(CanvasFabric "application_icon" PREFIX "/" FILES assets/canvasfabric.ico)
 target_link_libraries(CanvasFabric PRIVATE canvasfabric_board user32 dwmapi hid)
 target_compile_definitions(CanvasFabric PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 

@@ -561,12 +561,12 @@ bool BoardHistory::canRedo() const { return !redo_.isEmpty(); }
 bool BoardHistory::modified() const { return current_.number != saved_; }
 void BoardHistory::markSaved() { saved_ = current_.number; }
 
-void BoardHistory::reset(BoardDocument document)
+void BoardHistory::reset(BoardDocument document, bool saved)
 {
     undo_.clear();
     redo_.clear();
     current_ = {std::move(document), ++revision_};
-    markSaved();
+    saved_ = saved ? current_.number : 0;
 }
 
 void BoardHistory::commit(BoardDocument document)
@@ -775,7 +775,7 @@ bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qre
     return changed;
 }
 
-bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error)
+static QByteArray boardFileContents(const BoardDocument &document, QString &error)
 {
     QJsonArray pages;
     int version = FormatVersion;
@@ -784,19 +784,22 @@ bool saveBoard(const QString &fileName, const BoardDocument &document, QString &
         remainingPixels -= boardImagePixels(page.objects);
         if (remainingPixels < 0) {
             error = uiText("工程中的图片已达到容量上限。");
-            return false;
+            return {};
         }
         const auto objects = writeObjects(page.objects, version);
         if (!objects) {
             error = uiText("无法保存工程中的图片。");
-            return false;
+            return {};
         }
-        pages.append(QJsonObject{
+        QJsonObject node{
             {QStringLiteral("id"), page.id.toString(QUuid::WithoutBraces)},
             {QStringLiteral("size"), QJsonArray{page.size.width(), page.size.height()}},
             {QStringLiteral("background"), page.background.name(QColor::HexArgb)},
             {QStringLiteral("objects"), *objects}
-        });
+        };
+        if (!page.name.isEmpty())
+            node.insert(QStringLiteral("name"), page.name);
+        pages.append(node);
     }
     const auto contents = QJsonDocument(QJsonObject{
         {QStringLiteral("format"), QStringLiteral("CanvasFabric")},
@@ -805,8 +808,21 @@ bool saveBoard(const QString &fileName, const BoardDocument &document, QString &
     }).toJson(QJsonDocument::Compact);
     if (contents.size() > MaximumFileBytes) {
         error = uiText("工程超过 64 MiB。");
-        return false;
+        return {};
     }
+    return contents;
+}
+
+bool boardFitsStorage(const BoardDocument &document, QString &error)
+{
+    return !boardFileContents(document, error).isEmpty();
+}
+
+bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error)
+{
+    const auto contents = boardFileContents(document, error);
+    if (contents.isEmpty())
+        return false;
     QSaveFile file(fileName);
     if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size() || !file.commit()) {
         error = file.errorString();
@@ -858,7 +874,8 @@ std::optional<BoardDocument> openBoard(const QString &fileName, QString &error)
         auto objects = readObjects(node.value(QStringLiteral("objects")), seen, version.toInt(), remainingPixels);
         if (!objects)
             return std::nullopt;
-        document.pages.append({id, QSizeF(size.at(0).toDouble(), size.at(1).toDouble()), background, std::move(*objects)});
+        const auto name = node.value(QStringLiteral("name")).toString().left(MaximumBoardPageName);
+        document.pages.append({id, QSizeF(size.at(0).toDouble(), size.at(1).toDouble()), background, std::move(*objects), name});
     }
     error.clear();
     return document;

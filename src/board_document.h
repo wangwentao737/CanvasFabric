@@ -18,6 +18,7 @@ namespace canvasfabric {
 
 enum class ObjectKind { Stroke, Line, Rectangle, Ellipse, Text, Image };
 inline constexpr qsizetype MaximumBoardTextLength = 4096;
+inline constexpr qsizetype MaximumBoardPageName = 80;
 inline constexpr qint64 MaximumBoardImagePixels = 64 * 1024 * 1024;
 inline constexpr int MaximumBoardImageSide = 4096;
 inline constexpr qreal BoardTextBoxPadding = 6;
@@ -69,6 +70,7 @@ struct BoardPage {
     QSizeF size = QSizeF(1600, 900);
     QColor background = Qt::white;
     QList<BoardObject> objects;
+    QString name;
 };
 
 struct BoardDocument {
@@ -78,7 +80,8 @@ struct BoardDocument {
 class BoardHistory {
 public:
     const BoardDocument &document() const;
-    void reset(BoardDocument document);
+    void reset(BoardDocument document, bool saved = true);
+    quint64 revision() const { return current_.number; }
     void commit(BoardDocument document);
     void resizePage(QUuid pageId, QSizeF size);
     bool undo();
@@ -113,6 +116,7 @@ bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qre
                     QList<QRectF> *changedBounds = nullptr, BoardGeometryCache *geometry = nullptr);
 
 bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error);
+bool boardFitsStorage(const BoardDocument &document, QString &error);
 std::optional<BoardDocument> openBoard(const QString &fileName, QString &error);
 QByteArray encodeClipboard(const QList<BoardObject> &objects);
 std::optional<QList<BoardObject>> decodeClipboard(const QByteArray &contents);

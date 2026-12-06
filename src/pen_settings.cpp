@@ -4,6 +4,7 @@
 
 #include "board_canvas.h"
 #include "dialog_style.h"
+#include "ui_theme.h"
 
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -33,13 +34,11 @@ protected:
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setBrush(QColor(246, 250, 255));
-        painter.setPen(QColor(220, 231, 243));
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 15, 15);
+        theme::drawPreviewSurface(painter, rect());
         painter.setPen(Qt::NoPen);
         for (const auto &stroke : strokes)
-            painter.fillPath(stroke, QColor(37, 78, 122));
-        painter.fillPath(inkOutline(active, brush), QColor(37, 78, 122));
+            painter.fillPath(stroke, theme::Jade);
+        painter.fillPath(inkOutline(active, brush), theme::Jade);
     }
 };
 
