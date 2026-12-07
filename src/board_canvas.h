@@ -3,6 +3,7 @@
 #include "board_document.h"
 #include "pen_input.h"
 
+#include <QCursor>
 #include <QHash>
 #include <QImage>
 #include <QRegion>
@@ -30,7 +31,8 @@ class QWheelEvent;
 namespace canvasfabric {
 
 enum class InputMode { Hand, Pen };
-enum class Tool { Pen, Line, Rectangle, Ellipse, WholeEraser, PointEraser, RectangleSelection, Lasso, Cursor, Laser, Text };
+enum class Tool { Pen, Line, Rectangle, Ellipse, WholeEraser, PointEraser, RectangleSelection, Lasso, Cursor, Laser, Text, Highlighter };
+inline const QColor DefaultHighlighterColor(245, 199, 38);
 inline const QColor DefaultLaserColor(230, 44, 65);
 
 struct SideBindings {
@@ -60,7 +62,7 @@ public:
     qreal zoomPercent() const;
     QString pressureStatus() const;
     Tool selectedTool() const { return tool_; }
-    QColor swatch() const { return color_; }
+    QColor swatch() const { return tool_ == Tool::Highlighter ? highlighterColor_ : color_; }
     Tool visibleTool() const;
 
     void setDocument(BoardDocument document, bool saved = true);
@@ -74,6 +76,8 @@ public:
     void setEraserRadius(qreal radius);
     void setSwatch(const QColor &color);
     void setBrushColor(const QColor &color);
+    void setHighlighterColor(const QColor &color);
+    void setHighlighterWidth(qreal width);
     void setLaserColor(const QColor &color);
     void setBackground(const QColor &color);
     void setPageIndex(int index);
@@ -202,7 +206,8 @@ private:
     QPushButton *selectionButtonAt(QPointF local) const;
     void setPenCursor(QPointF position, Tool tool);
     QRect penCursorBounds() const;
-    QColor penCursorInk() const;
+    QColor toolCursorInk(Tool tool) const;
+    void updateSystemCursor(bool hidden = false);
     void updateSelectionPenFeedback();
     void touch(QTouchEvent &event);
     void start(Source source, QPointF local, std::optional<qreal> pressure, Tool tool, bool startNewSelection = false);
@@ -256,6 +261,8 @@ private:
     Tool sideSelectionShape_ = Tool::Lasso;
     Brush brush_;
     QColor color_ = QColor(35, 48, 62);
+    QColor highlighterColor_ = DefaultHighlighterColor;
+    qreal highlighterWidth_ = 22;
     QColor laserColor_ = DefaultLaserColor;
     QList<LaserStroke> laserStrokes_;
     QRectF laserBounds_;
@@ -269,6 +276,9 @@ private:
     std::optional<TextEdit> textEdit_;
     std::optional<QPointF> penCursor_;
     Tool penCursorTool_ = Tool::Pen;
+    QCursor handCursor_;
+    QColor handCursorInk_;
+    qreal handCursorRadius_ = 0;
     QPointer<QPushButton> penButton_;
     quint32 penButtonPointer_ = 0;
     QImage inkLayer_;

@@ -369,6 +369,7 @@ public:
         for (const bool desktop : {false, true}) {
             BoardCanvas canvas(pen, nullptr, desktop);
             canvas.resize(640, 360);
+            canvas.setMode(InputMode::Pen);
             canvas.setTool(Tool::Pen);
             if (desktop)
                 canvas.setDesktopCapture(true);
@@ -432,6 +433,103 @@ public:
                 return false;
         }
         return true;
+    }
+
+    static bool handModeUsesToolCursor(PenInput &pen)
+    {
+        for (const bool desktop : {false, true}) {
+            BoardCanvas canvas(pen, nullptr, desktop);
+            canvas.resize(640, 360);
+            if (desktop) {
+                if (canvas.cursor().shape() != Qt::ArrowCursor)
+                    return false;
+                canvas.setDesktopCapture(true);
+            }
+            canvas.show();
+            const auto cursorPixel = [&](QPoint offset = {}) {
+                const auto cursor = canvas.cursor();
+                const auto image = cursor.pixmap().toImage();
+                const auto point = cursor.hotSpot() + offset;
+                return image.rect().contains(point) ? image.pixelColor(point) : QColor{};
+            };
+            const QColor brushColor(0, 143, 96);
+            canvas.setBrushColor(brushColor);
+            if (cursorPixel() != brushColor)
+                return false;
+
+            PenSample hover;
+            hover.phase = PenPhase::Hover;
+            hover.pointer = 71;
+            hover.device = 5;
+            hover.local = {200, 135};
+            canvas.onPen(hover);
+            if (canvas.cursor().shape() != Qt::BlankCursor || !canvas.penCursor_)
+                return false;
+            const QPointF mouse(240, 170);
+            QMouseEvent move(QEvent::MouseMove, mouse, canvas.mapToGlobal(mouse),
+                             Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(&canvas, &move);
+            if (canvas.penCursor_ || cursorPixel() != brushColor)
+                return false;
+
+            canvas.setTool(Tool::PointEraser);
+            canvas.setEraserRadius(19);
+            if (cursorPixel().alpha() != 0 || !cursorPixel({19, 0}).isValid() || cursorPixel({19, 0}).alpha() == 0)
+                return false;
+            canvas.setEraserRadius(33);
+            if (cursorPixel({19, 0}).alpha() != 0 || !cursorPixel({33, 0}).isValid() || cursorPixel({33, 0}).alpha() == 0)
+                return false;
+            canvas.setTool(Tool::WholeEraser);
+            if (cursorPixel().alpha() != 0 || !cursorPixel({6, 0}).isValid() || cursorPixel({6, 0}).alpha() == 0)
+                return false;
+            canvas.setMode(InputMode::Pen);
+            if (canvas.cursor().shape() != Qt::ArrowCursor)
+                return false;
+            canvas.setMode(InputMode::Hand);
+            canvas.setTool(Tool::Cursor);
+            if (canvas.cursor().shape() != Qt::ArrowCursor)
+                return false;
+        }
+        return true;
+    }
+
+    static bool highlighterStaysTranslucentInProjectAndPdf(PenInput &pen)
+    {
+        QTemporaryDir files;
+        if (!files.isValid())
+            return false;
+        BoardCanvas canvas(pen);
+        canvas.resize(640, 360);
+        canvas.setBackground(Qt::white);
+        canvas.setTool(Tool::Highlighter);
+        canvas.setHighlighterColor(QColor(255, 220, 0));
+        canvas.setHighlighterWidth(28);
+        canvas.show();
+        QCoreApplication::processEvents();
+        QTest::mousePress(&canvas, Qt::LeftButton, {}, QPoint(200, 180));
+        QTest::mouseRelease(&canvas, Qt::LeftButton, {}, QPoint(440, 180));
+        if (canvas.page().objects.size() != 1)
+            return false;
+        const auto &stroke = canvas.page().objects.first();
+        if (stroke.kind != ObjectKind::Stroke || stroke.color.alpha() <= 0 || stroke.color.alpha() >= 255
+            || stroke.brush.minimumWidth != 28 || stroke.brush.maximumWidth != 28)
+            return false;
+
+        const auto project = files.filePath(QStringLiteral("highlight.canvasfabric"));
+        const auto pdf = files.filePath(QStringLiteral("highlight.pdf"));
+        QString error;
+        if (!saveBoard(project, canvas.document(), error))
+            return false;
+        const auto restored = openBoard(project, error);
+        if (!restored || restored->pages.first().objects.size() != 1
+            || restored->pages.first().objects.first().color != stroke.color
+            || !savePagedPdf(pdf, {{restored->pages.first()}}, error))
+            return false;
+        const auto exported = std::async(std::launch::async, [pdf] { return readPdfPage(pdf, 0); }).get();
+        if (exported.pageCount != 1 || exported.image.isNull())
+            return false;
+        const auto center = exported.image.pixelColor(exported.image.rect().center());
+        return center.red() > 240 && center.green() > 225 && center.blue() > 135 && center.blue() < 185;
     }
 
     static bool insertedImagesRemainEditableAndExportable(PenInput &pen)
@@ -1660,6 +1758,8 @@ int main(int argc, char **argv)
     const bool laserSideErasePassed = BoardEditingTest::desktopSideEraserClearsLaserWithoutErasingInk(pen);
     const bool selectionPointerPassed = BoardEditingTest::selectionCommandsKeepPenVisible(pen);
     const bool penCursorColorPassed = BoardEditingTest::penCursorUsesDrawingColor(pen);
+    const bool handCursorPassed = BoardEditingTest::handModeUsesToolCursor(pen);
+    const bool highlighterPassed = BoardEditingTest::highlighterStaysTranslucentInProjectAndPdf(pen);
     const bool mousePanPassed = BoardEditingTest::middleMousePansOnlyWhiteboard(pen);
     const bool viewRenderPassed = BoardEditingTest::pannedAndZoomedInkMatchesAFullRedraw(pen);
     const bool textPassed = BoardEditingTest::textCanBeEnteredEditedAndExported(pen);
@@ -1705,6 +1805,10 @@ int main(int argc, char **argv)
         qCritical("The pen marker or button hover failed on the selection commands in whiteboard or annotation mode.");
     if (!penCursorColorPassed)
         qCritical("The pen cursor did not follow its drawing color or lost contrast against the board.");
+    if (!handCursorPassed)
+        qCritical("Hand mode did not restore the colored brush cursor or match the eraser cursor to its radius.");
+    if (!highlighterPassed)
+        qCritical("The highlighter did not keep its width, color and transparency through project and PDF export.");
     if (!mousePanPassed)
         qCritical("Middle-mouse dragging did not pan the whiteboard without editing or panned desktop annotations.");
     if (!viewRenderPassed)
@@ -1729,7 +1833,8 @@ int main(int argc, char **argv)
         qCritical("Whiteboard pen and mouse did not switch between the remembered tool and cursor.");
     return lassoPassed && eraserPassed && intermittentSidePassed && recordedEraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
         && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed && sideLassoPreviewPassed
-        && laserFadePassed && laserSideErasePassed && selectionPointerPassed && penCursorColorPassed && mousePanPassed && viewRenderPassed
+        && laserFadePassed && laserSideErasePassed && selectionPointerPassed && penCursorColorPassed && handCursorPassed
+        && highlighterPassed && mousePanPassed && viewRenderPassed
         && textPassed && textBoxPassed && imagePassed && clipboardPassed && imageLassoPassed && boardInputPassed
         && recoveryPassed && pdfImportPassed && pdfBatchPassed ? 0 : 1;
 }

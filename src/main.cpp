@@ -135,10 +135,10 @@ enum class ToolGroup { Draw, Insert, Erase, Select, Standalone };
 enum class ShelfSymbol {
     Board, Screen, Hand, Pen, Laser, Cursor, Eraser, PointEraser, Selection, Lasso, Line, Rectangle, Ellipse, Text,
     Undo, Redo, File, Folder, Save, SaveAs, Screenshot, Export, Trash, Clear, Settings, Exit,
-    Width, Palette, Switch, Pressure, Fit, Previous, Next, Add, Insert, Image, PdfPage, Paste
+    Width, Palette, Switch, Pressure, Fit, Previous, Next, Add, Insert, Image, PdfPage, Paste, Highlighter
 };
 
-QIcon shelfIcon(ShelfSymbol symbol)
+QIcon shelfIcon(ShelfSymbol symbol, const QColor &penColor = {})
 {
     QIcon icon;
     for (const qreal scale : {1.0, 1.5, 2.0, 3.0}) {
@@ -152,6 +152,12 @@ QIcon shelfIcon(ShelfSymbol symbol)
         painter.setPen(QPen(ink, 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         const auto line = [&painter](std::initializer_list<QPointF> points) {
             painter.drawPolyline(points.begin(), static_cast<int>(points.size()));
+        };
+        const auto penBody = [&painter, &penColor](std::initializer_list<QPointF> points) {
+            if (penColor.isValid())
+                painter.setBrush(penColor);
+            painter.drawPolygon(points.begin(), static_cast<int>(points.size()));
+            painter.setBrush(Qt::NoBrush);
         };
         switch (symbol) {
         case ShelfSymbol::Board:
@@ -182,12 +188,17 @@ QIcon shelfIcon(ShelfSymbol symbol)
             break;
         }
         case ShelfSymbol::Pen:
-            line({{4, 20}, {5.5, 14.5}, {17, 3}, {21, 7}, {9.5, 18.5}, {4, 20}});
+            penBody({{4, 20}, {5.5, 14.5}, {17, 3}, {21, 7}, {9.5, 18.5}});
             line({{14.5, 5.5}, {18.5, 9.5}});
             break;
+        case ShelfSymbol::Highlighter:
+            penBody({{6, 13}, {15.5, 3.5}, {20.5, 8.5}, {11, 18}});
+            line({{6, 14}, {4.5, 19.5}, {10, 18}});
+            line({{4, 21}, {12, 21}});
+            break;
         case ShelfSymbol::Laser:
-            line({{5, 20}, {4, 18}, {13, 9}, {16, 12}, {7, 21}, {5, 20}});
-            painter.setPen(QPen(DefaultLaserColor, 1.4, Qt::SolidLine, Qt::RoundCap));
+            penBody({{5, 20}, {4, 18}, {13, 9}, {16, 12}, {7, 21}});
+            painter.setPen(QPen(penColor.isValid() ? penColor : DefaultLaserColor, 1.4, Qt::SolidLine, Qt::RoundCap));
             painter.drawEllipse(QPointF(17, 7), 1.6, 1.6);
             line({{17, 3}, {17, 2}});
             line({{21, 7}, {22, 7}});
@@ -372,6 +383,7 @@ ShelfSymbol toolSymbol(Tool tool)
 {
     switch (tool) {
     case Tool::Pen: return ShelfSymbol::Pen;
+    case Tool::Highlighter: return ShelfSymbol::Highlighter;
     case Tool::Laser: return ShelfSymbol::Laser;
     case Tool::Line: return ShelfSymbol::Line;
     case Tool::Rectangle: return ShelfSymbol::Rectangle;
@@ -390,6 +402,7 @@ ToolGroup toolGroup(Tool tool)
 {
     switch (tool) {
     case Tool::Pen:
+    case Tool::Highlighter:
     case Tool::Laser: return ToolGroup::Draw;
     case Tool::Line:
     case Tool::Rectangle:
@@ -752,6 +765,18 @@ public:
     std::function<void()> restoreCursors;
     std::function<bool(QPointF)> penOnGrip;
     std::function<void()> gripClick;
+
+    void openFor(QToolButton &button)
+    {
+        opener_ = &button;
+        openToolOptions(button, *this);
+    }
+
+    std::optional<int> penPresetIndex() const
+    {
+        const auto index = opener_ ? opener_->property("penPresetIndex") : QVariant{};
+        return index.isValid() ? std::optional(index.toInt()) : std::nullopt;
+    }
 
     static ShelfMenu *rootPopup(QWidget *popup)
     {
@@ -1468,6 +1493,12 @@ QPoint clampShelf(QPoint point, QSize size, QRect bounds)
                   qBound(bounds.top(), point.y(), qMax(bounds.top(), bounds.bottom() - size.height() + 1)));
 }
 
+struct PenPreset {
+    Tool tool;
+    QColor color;
+    int width;
+};
+
 struct Shelf {
     FloatingShelf *frame = nullptr;
     QBoxLayout *layout = nullptr;
@@ -1477,6 +1508,7 @@ struct Shelf {
     QHBoxLayout *actions = nullptr;
     QToolButton *mode = nullptr;
     QToolButton *draw = nullptr;
+    std::array<QToolButton *, 3> penPresets{};
     QToolButton *insert = nullptr;
     QToolButton *cursor = nullptr;
     QToolButton *erase = nullptr;
@@ -1522,6 +1554,18 @@ public:
         automaticRecovery_ = settings.value(QStringLiteral("project/automaticRecovery"), true).toBool();
         recoveryDirectory_ = QDir(projectRecoveryDirectory());
         brushWidth_ = std::clamp(settings.value(QStringLiteral("brush/maximumWidth"), brushWidth_).toInt(), 1, 60);
+        highlighterWidth_ = std::clamp(settings.value(QStringLiteral("brush/highlighterWidth"), highlighterWidth_).toInt(), 1, 60);
+        for (int index = 0; index < 3; ++index) {
+            auto &preset = penPresets_[index];
+            const auto key = presetSettingsKey(index);
+            const auto tool = static_cast<Tool>(settings.value(key + QStringLiteral("tool"), static_cast<int>(preset.tool)).toInt());
+            if (tool == Tool::Pen || tool == Tool::Highlighter || tool == Tool::Laser)
+                preset.tool = tool;
+            const QColor color(settings.value(key + QStringLiteral("color"), preset.color.name()).toString());
+            if (color.isValid())
+                preset.color = color;
+            preset.width = std::clamp(settings.value(key + QStringLiteral("width"), preset.width).toInt(), 1, 60);
+        }
         const QColor savedColor(settings.value(QStringLiteral("brush/customColor")).toString());
         if (savedColor.isValid())
             customColor_ = savedColor;
@@ -1886,8 +1930,15 @@ private:
         const auto addChoices = [this](ShelfMenu &menu, std::initializer_list<Tool> choices) {
             auto *variants = new QActionGroup(&menu);
             for (const auto tool : choices) {
-                auto *action = menu.addAction(shelfIcon(toolSymbol(tool)), toolName(tool),
-                                               this, [this, tool] { chooseTool(tool); });
+                auto *action = menu.addAction(shelfIcon(toolSymbol(tool)), toolName(tool), this, [this, tool, &menu] {
+                    if (const auto index = menu.penPresetIndex(); index && toolGroup(tool) == ToolGroup::Draw) {
+                        penPresets_[*index].tool = tool;
+                        writePenPreset(*index);
+                        usePenPreset(*index);
+                    } else {
+                        chooseTool(tool);
+                    }
+                });
                 action->setCheckable(true);
                 action->setData(static_cast<int>(tool));
                 variants->addAction(action);
@@ -1908,7 +1959,7 @@ private:
                     return;
                 }
                 button->setChecked(true);
-                openToolOptions(*button, *menu);
+                menu->openFor(*button);
             });
             return menu;
         };
@@ -1919,7 +1970,25 @@ private:
         connect(shelf.cursor, &QToolButton::clicked, this, [this] { chooseTool(Tool::Cursor); });
         addShelfDivider(*inputRow, frame, 28);
         shelf.draw = drawingButton(uiText("画笔 ▾"), ShelfSymbol::Pen);
-        auto *draw = toolMenu(shelf.draw, ToolGroup::Draw, {Tool::Pen, Tool::Laser});
+        auto *draw = toolMenu(shelf.draw, ToolGroup::Draw, {Tool::Pen, Tool::Highlighter, Tool::Laser});
+        for (int index = 0; index < 3; ++index) {
+            auto *preset = addButton(drawing, {}, ShelfSymbol::Pen, 37);
+            preset->setObjectName(QStringLiteral("penPreset%1").arg(index + 1));
+            preset->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            preset->setIconSize(QSize(24, 24));
+            preset->setCheckable(true);
+            preset->setProperty("penPresetIndex", index);
+            shelf.penPresets[index] = preset;
+            connect(preset, &QToolButton::clicked, this, [this, preset, draw, index] {
+                if (activePenPreset_ == index && matchesPenPreset(penPresets_[index])) {
+                    preset->setChecked(true);
+                    draw->openFor(*preset);
+                } else {
+                    usePenPreset(index);
+                }
+            });
+        }
+        addShelfDivider(*drawing, frame, 23);
         draw->addSeparator();
         auto *brushWidthAction = addWidthPanel(*draw, false);
         shelf.insert = drawingButton(uiText("插入 ▾"), ShelfSymbol::Insert);
@@ -1963,11 +2032,11 @@ private:
         }};
         auto *inkPalette = createColorPalette(*draw, {}, QStringLiteral("paletteSwatch"), inkColors,
             [this] { return canvas().hasSelection() ? QColor{} : canvas().swatch(); },
-            [this](const QColor &color) { canvas().setSwatch(color); });
+            [this, draw](const QColor &color) { setMenuPenColor(*draw, color); });
         shelf.colorPalettes->addWidget(inkPalette);
         auto *customDivider = draw->addSeparator();
         shelf.customColor = draw->addAction(swatchIcon(customColor_), uiText("使用自定义色"),
-                                            this, [this] { canvas().setSwatch(customColor_); });
+                                            this, [this, draw] { setMenuPenColor(*draw, customColor_); });
         shelf.customColor->setData(customColor_);
         auto *editColor = addColorPanel(*draw);
         shelf.inkOptions = {brushWidthAction, paletteDivider, customDivider, shelf.customColor, editColor};
@@ -1977,11 +2046,7 @@ private:
             {QColor(139, 70, 217), uiText("紫色")}, {QColor(229, 155, 14), uiText("黄色")}
         }};
         auto *laserPalette = createColorPalette(*draw, uiText("激光颜色"), QStringLiteral("laserSwatch"), laserColors,
-            [this] { return laserColor_; }, [this](const QColor &color) {
-                laserColor_ = color;
-                QSettings().setValue(QStringLiteral("brush/laserColor"), color.name());
-                applyBrush();
-            });
+            [this] { return laserColor_; }, [this, draw](const QColor &color) { setMenuPenColor(*draw, color); });
         shelf.colorPalettes->addWidget(laserPalette);
         shelf.undo = actionButton(uiText("撤销"), ShelfSymbol::Undo);
         shelf.redo = actionButton(uiText("重做"), ShelfSymbol::Redo);
@@ -2106,6 +2171,24 @@ private:
             }
         };
         updateToolButton(shelf.draw, ToolGroup::Draw);
+        for (int index = 0; index < 3; ++index) {
+            auto *button = shelf.penPresets[index];
+            const auto &preset = penPresets_[index];
+            button->setChecked(activePenPreset_ == index && matchesPenPreset(preset));
+            const auto symbol = toolSymbol(preset.tool);
+            if (button->property("presetColor").value<QColor>() != preset.color
+                || button->property("presetSymbol").toInt() != static_cast<int>(symbol)) {
+                button->setProperty("presetColor", preset.color);
+                button->setProperty("presetSymbol", static_cast<int>(symbol));
+                button->setIcon(shelfIcon(symbol, preset.color));
+            }
+            const auto hint = preset.tool == Tool::Laser ? uiText("%1 · 再点打开菜单").arg(toolName(preset.tool))
+                : uiText("%1 · %2 像素 · 再点打开菜单").arg(toolName(preset.tool)).arg(preset.width);
+            if (button->toolTip() != hint) {
+                button->setToolTip(hint);
+                button->setAccessibleName(toolName(preset.tool));
+            }
+        }
         shelf.erase->setChecked(toolGroup(selected) == ToolGroup::Erase);
         updateToolButton(shelf.select, ToolGroup::Select);
         const bool laser = selected == Tool::Laser;
@@ -2273,6 +2356,7 @@ private:
         const auto exponent = QSettings().value(QStringLiteral("brush/pressureExponent"), 1.0).toDouble();
         const auto apply = [&](BoardCanvas &surface) {
             surface.setBrushWidth(brushWidth_);
+            surface.setHighlighterWidth(highlighterWidth_);
             surface.setEraserRadius(eraserRadius_);
             surface.setPressureCurve(exponent);
             surface.setLaserColor(laserColor_);
@@ -2280,6 +2364,84 @@ private:
         apply(*board_);
         for (const auto &entry : desktopCanvases_)
             apply(*entry.second);
+    }
+
+    static QString presetSettingsKey(int index)
+    {
+        return QStringLiteral("brush/fixedPresets/%1/").arg(index + 1);
+    }
+
+    bool matchesPenPreset(const PenPreset &preset) const
+    {
+        if (canvas().selectedTool() != preset.tool)
+            return false;
+        if (preset.tool == Tool::Laser)
+            return laserColor_ == preset.color;
+        const auto width = preset.tool == Tool::Highlighter ? highlighterWidth_ : brushWidth_;
+        return canvas().swatch() == preset.color && width == preset.width;
+    }
+
+    void writePenPreset(int index)
+    {
+        const auto &preset = penPresets_[index];
+        const auto key = presetSettingsKey(index);
+        QSettings settings;
+        settings.setValue(key + QStringLiteral("tool"), static_cast<int>(preset.tool));
+        settings.setValue(key + QStringLiteral("color"), preset.color.name());
+        settings.setValue(key + QStringLiteral("width"), preset.width);
+    }
+
+    void setMenuPenColor(const ShelfMenu &menu, const QColor &color)
+    {
+        const auto index = menu.penPresetIndex();
+        if (canvas().selectedTool() == Tool::Laser) {
+            laserColor_ = color;
+            if (!index)
+                QSettings().setValue(QStringLiteral("brush/laserColor"), color.name());
+            applyBrush();
+        } else if (index) {
+            if (canvas().selectedTool() == Tool::Highlighter)
+                canvas().setHighlighterColor(color);
+            else
+                canvas().setBrushColor(color);
+        } else {
+            canvas().setSwatch(color);
+        }
+        if (index) {
+            penPresets_[*index].color = color;
+            writePenPreset(*index);
+        }
+        updateControls();
+    }
+
+    void usePenPreset(int index)
+    {
+        const auto &preset = penPresets_[index];
+        activePenPreset_ = index;
+        if (preset.tool == Tool::Laser) {
+            laserColor_ = preset.color;
+            applyBrush();
+        } else {
+            setDrawingWidth(preset.tool, preset.width, false);
+            if (preset.tool == Tool::Highlighter)
+                canvas().setHighlighterColor(preset.color);
+            else
+                canvas().setBrushColor(preset.color);
+        }
+        chooseTool(preset.tool);
+    }
+
+    void setDrawingWidth(Tool tool, int width, bool save)
+    {
+        const bool highlight = tool == Tool::Highlighter;
+        auto &setting = highlight ? highlighterWidth_ : brushWidth_;
+        setting = width;
+        if (save)
+            QSettings().setValue(highlight ? QStringLiteral("brush/highlighterWidth") : QStringLiteral("brush/maximumWidth"), width);
+        const auto apply = highlight ? &BoardCanvas::setHighlighterWidth : &BoardCanvas::setBrushWidth;
+        (board_->*apply)(width);
+        for (const auto &entry : desktopCanvases_)
+            ((*entry.second).*apply)(width);
     }
 
     static QVBoxLayout *createOptionPanel()
@@ -2355,23 +2517,32 @@ private:
             painter.end();
             preview->setPixmap(image);
         };
+        const auto refreshing = std::make_shared<bool>(false);
         connect(number, &QSpinBox::valueChanged, preview, previewValue);
-        connect(number, &QSpinBox::valueChanged, panel, [this, eraser](int value) {
-            auto &setting = eraser ? eraserRadius_ : brushWidth_;
-            if (setting == value)
+        connect(number, &QSpinBox::valueChanged, panel, [this, eraser, refreshing, &menu](int value) {
+            if (*refreshing)
                 return;
-            setting = value;
-            if (!eraser)
-                QSettings().setValue(QStringLiteral("brush/maximumWidth"), value);
-            const auto setValue = eraser ? &BoardCanvas::setEraserRadius : &BoardCanvas::setBrushWidth;
-            (board_->*setValue)(value);
+            if (!eraser) {
+                const auto index = menu.penPresetIndex();
+                setDrawingWidth(canvas().selectedTool(), value, !index);
+                if (index) {
+                    penPresets_[*index].width = value;
+                    writePenPreset(*index);
+                }
+                updateControls();
+                return;
+            }
+            eraserRadius_ = value;
+            board_->setEraserRadius(value);
             for (const auto &entry : desktopCanvases_)
-                ((*entry.second).*setValue)(value);
+                entry.second->setEraserRadius(value);
         });
         const auto name = eraser ? uiText("擦除范围") : uiText("画笔粗细");
         const auto symbol = eraser ? ShelfSymbol::PointEraser : ShelfSymbol::Width;
-        const auto reset = [this, number, previewValue, eraser] {
-            number->setValue(eraser ? eraserRadius_ : brushWidth_);
+        const auto reset = [this, number, previewValue, eraser, refreshing] {
+            const QScopedValueRollback guard(*refreshing, true);
+            const int drawing = canvas().selectedTool() == Tool::Highlighter ? highlighterWidth_ : brushWidth_;
+            number->setValue(eraser ? eraserRadius_ : drawing);
             previewValue(number->value());
         };
         reset();
@@ -2454,12 +2625,19 @@ private:
             preview->setStyleSheet(QStringLiteral("background: %1; color: %2; border-radius: 8px;").arg(name, text));
         };
         const auto editingChannels = std::make_shared<bool>(false);
-        const auto applyColor = [this](const QColor &picked) {
+        const auto applyColor = [this, &menu](const QColor &picked) {
             if (customColor_ != picked) {
                 customColor_ = picked;
                 QSettings().setValue(QStringLiteral("brush/customColor"), customColor_.name());
             }
-            canvas().setBrushColor(picked);
+            if (menu.penPresetIndex()) {
+                setMenuPenColor(menu, picked);
+                return;
+            }
+            if (canvas().selectedTool() == Tool::Highlighter)
+                canvas().setHighlighterColor(picked);
+            else
+                canvas().setBrushColor(picked);
             updateControls();
         };
         for (auto *channel : {red, green, blue}) {
@@ -2956,6 +3134,10 @@ private:
     bool escapeRegistered_ = false;
     int annotationDialogDepth_ = 0;
     int brushWidth_ = 7;
+    int highlighterWidth_ = 22;
+    std::array<PenPreset, 3> penPresets_{{{Tool::Pen, QColor(35, 48, 62), 3},
+        {Tool::Pen, QColor(206, 49, 60), 6}, {Tool::Laser, DefaultLaserColor, 22}}};
+    std::optional<int> activePenPreset_;
     QColor customColor_ = QColor(92, 69, 178);
     QColor laserColor_ = DefaultLaserColor;
     int eraserRadius_ = 14;

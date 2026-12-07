@@ -10,26 +10,43 @@
 #include <QFrame>
 #include <QLabel>
 #include <QListView>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
 #include <QRegion>
+#include <QStyleFactory>
 #include <QStyleOptionComboBox>
 #include <QVBoxLayout>
 
 namespace canvasfabric {
 
 class CanvasComboBox final : public QComboBox {
-public:
-    enum class PopupSurface { Translucent, Solid };
+    class Choices final : public QListView {
+    public:
+        explicit Choices(QWidget *parent) : QListView(parent)
+        {
+            viewport()->setAttribute(Qt::WA_OpaquePaintEvent);
+        }
 
-    explicit CanvasComboBox(QWidget *parent = nullptr, PopupSurface surface = PopupSurface::Translucent)
-        : QComboBox(parent), surface_(surface)
+    protected:
+        void paintEvent(QPaintEvent *event) override
+        {
+            {
+                QPainter painter(viewport());
+                painter.fillRect(event->rect(), QColor(251, 253, 252));
+            }
+            QListView::paintEvent(event);
+        }
+    };
+
+public:
+    explicit CanvasComboBox(QWidget *parent = nullptr) : QComboBox(parent)
     {
         setStyleSheet(QStringLiteral(
             "QComboBox::drop-down { subcontrol-origin: border; subcontrol-position: right; width: 27px; border: none; }"
             "QComboBox::down-arrow { image: none; }"));
-        auto *list = new QListView(this);
+        auto *list = new Choices(this);
         list->setObjectName(QStringLiteral("canvasChoices"));
         list->setIconSize(QSize(18, 18));
         list->setMouseTracking(true);
@@ -42,13 +59,15 @@ public:
             return;
         }
         popup_->setObjectName(QStringLiteral("canvasChoicePopup"));
-        if (surface_ == PopupSurface::Translucent)
-            popup_->setAttribute(Qt::WA_TranslucentBackground);
-        else
-            popup_->setAttribute(Qt::WA_StyledBackground);
+        // The Windows 11 style enables window translucency when it polishes combo popups.
+        if (auto *style = QStyleFactory::create(QStringLiteral("Fusion"))) {
+            style->setParent(popup_);
+            popup_->setStyle(style);
+        }
+        popup_->setAttribute(Qt::WA_StyledBackground);
         popup_->setStyleSheet(QStringLiteral(
             "QFrame#canvasChoicePopup { background: #fbfdfc; border: 1px solid #c6d8d0; border-radius: 12px; padding: 5px; }"
-            "QListView#canvasChoices { background: transparent; color: #1d2a26; border: none; outline: none; }"
+            "QListView#canvasChoices { background: #fbfdfc; color: #1d2a26; border: none; outline: none; }"
             "QListView#canvasChoices::item { min-height: 31px; padding: 4px 9px; margin: 1px 2px; "
                 "border: 1px solid transparent; border-radius: 9px; }"
             "QListView#canvasChoices::item:hover, QListView#canvasChoices::item:selected { "
@@ -58,8 +77,13 @@ public:
 
     void showPopup() override
     {
-        if (popup_ && surface_ == PopupSurface::Translucent)
-            popup_->setWindowOpacity(0.82);
+        if (popup_) {
+            popup_->ensurePolished();
+            popup_->setAttribute(Qt::WA_TranslucentBackground, false);
+            popup_->setAttribute(Qt::WA_NoSystemBackground, false);
+            popup_->setGraphicsEffect(nullptr);
+            popup_->setWindowOpacity(1);
+        }
         QComboBox::showPopup();
     }
 
@@ -81,8 +105,6 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
         if (watched == popup_ && (event->type() == QEvent::Show || event->type() == QEvent::Resize)) {
-            if (event->type() == QEvent::Show && popup_->graphicsEffect())
-                popup_->setGraphicsEffect(nullptr);
             QPainterPath outline;
             outline.addRoundedRect(QRectF(popup_->rect()), 12, 12);
             popup_->setMask(QRegion(outline.toFillPolygon().toPolygon()));
@@ -91,7 +113,6 @@ protected:
     }
 
 private:
-    const PopupSurface surface_;
     QPointer<QWidget> popup_;
 };
 

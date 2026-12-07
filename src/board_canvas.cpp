@@ -178,6 +178,29 @@ bool isEraser(Tool tool)
     return tool == Tool::PointEraser || tool == Tool::WholeEraser;
 }
 
+void paintToolCursor(QPainter &painter, QPointF position, QColor ink, qreal eraserRadius)
+{
+    const QColor outline(25, 32, 42);
+    if (eraserRadius > 0) {
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(Qt::white, 2.5));
+        painter.drawEllipse(position, eraserRadius, eraserRadius);
+        painter.setPen(QPen(outline, 1));
+        painter.drawEllipse(position, eraserRadius, eraserRadius);
+    } else if (ink.isValid()) {
+        painter.setPen(QPen(Qt::white, 1.25));
+        painter.setBrush(outline);
+        painter.drawEllipse(position, 3.75, 3.75);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(ink);
+        painter.drawEllipse(position, 2.75, 2.75);
+    } else {
+        painter.setPen(QPen(Qt::white, 1));
+        painter.setBrush(outline);
+        painter.drawEllipse(position, 2.5, 2.5);
+    }
+}
+
 QRectF scaleHandle(QRectF bounds)
 {
     return QRectF(bounds.bottomRight() - QPointF(6, 6), QSizeF(12, 12));
@@ -220,6 +243,7 @@ QString toolName(Tool tool)
 {
     switch (tool) {
     case Tool::Pen: return uiText("画笔");
+    case Tool::Highlighter: return uiText("荧光笔");
     case Tool::Line: return uiText("直线");
     case Tool::Rectangle: return uiText("矩形");
     case Tool::Ellipse: return uiText("椭圆");
@@ -292,8 +316,8 @@ BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
         color_ = QColor(222, 36, 59);
     } else {
         setAttribute(Qt::WA_OpaquePaintEvent);
-        setMouseTracking(true);
     }
+    setMouseTracking(true);
 
     selectionBar_ = new QWidget(this);
     selectionBar_->setObjectName(QStringLiteral("selectionBar"));
@@ -349,6 +373,7 @@ BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
     selectionPenPoint_->setFixedSize(10, 10);
     selectionPenPoint_->setStyleSheet(QStringLiteral("background: #192f48; border: 2px solid white; border-radius: 5px;"));
     selectionPenPoint_->hide();
+    updateSystemCursor();
 }
 
 BoardCanvas::~BoardCanvas()
@@ -461,13 +486,23 @@ void BoardCanvas::setPressureCurve(qreal exponent)
 
 void BoardCanvas::setEraserRadius(qreal radius)
 {
-    eraserRadius_ = std::clamp(radius, 2.0, 80.0);
+    const auto bounded = std::clamp(radius, 2.0, 80.0);
+    if (eraserRadius_ == bounded)
+        return;
+    const auto previous = penCursorBounds();
+    eraserRadius_ = bounded;
+    if (penCursor_ && penCursorTool_ == Tool::PointEraser)
+        update(QRegion(previous).united(penCursorBounds()));
+    else if (cursor().shape() != Qt::BlankCursor)
+        updateSystemCursor();
 }
 
 void BoardCanvas::setSwatch(const QColor &color)
 {
     if (hasSelection())
         setSelectionColor(color);
+    else if (tool_ == Tool::Highlighter)
+        setHighlighterColor(color);
     else
         setBrushColor(color);
 }
@@ -479,6 +514,24 @@ void BoardCanvas::setBrushColor(const QColor &color)
     color_ = color;
     if (penCursor_ && penCursorTool_ != Tool::Laser)
         update(penCursorBounds());
+    else if (cursor().shape() != Qt::BlankCursor)
+        updateSystemCursor();
+}
+
+void BoardCanvas::setHighlighterColor(const QColor &color)
+{
+    if (!color.isValid() || highlighterColor_ == color)
+        return;
+    highlighterColor_ = color;
+    if (penCursor_ && penCursorTool_ == Tool::Highlighter)
+        update(penCursorBounds());
+    else if (cursor().shape() != Qt::BlankCursor)
+        updateSystemCursor();
+}
+
+void BoardCanvas::setHighlighterWidth(qreal width)
+{
+    highlighterWidth_ = std::clamp(width, 1.0, 60.0);
 }
 
 void BoardCanvas::setLaserColor(const QColor &color)
@@ -810,8 +863,13 @@ void BoardCanvas::setSelectionColor(const QColor &color)
     auto document = history_.document();
     bool altered = false;
     for (auto &object : document.pages[pageIndex_].objects) {
-        if (object.kind != ObjectKind::Image && selection_.contains(object.id) && object.color != color) {
-            object.color = color;
+        if (object.kind == ObjectKind::Image || !selection_.contains(object.id))
+            continue;
+        auto replacement = color;
+        if (object.kind == ObjectKind::Stroke && object.color.alpha() < 255 && color.alpha() == 255)
+            replacement.setAlpha(object.color.alpha());
+        if (object.color != replacement) {
+            object.color = replacement;
             altered = true;
         }
     }
@@ -845,10 +903,34 @@ void BoardCanvas::clearPenCursor(bool keepSystemHidden)
         update(dirty);
     }
     updateSelectionPenFeedback();
-    const auto shape = keepSystemHidden ? Qt::BlankCursor : mousePan_ ? Qt::ClosedHandCursor
-        : tool_ == Tool::Text ? Qt::IBeamCursor : Qt::ArrowCursor;
-    if (cursor().shape() != shape)
+    updateSystemCursor(keepSystemHidden);
+}
+
+void BoardCanvas::updateSystemCursor(bool hidden)
+{
+    const auto shape = hidden ? Qt::BlankCursor : mousePan_ ? Qt::ClosedHandCursor
+                                       : tool_ == Tool::Text ? Qt::IBeamCursor : Qt::ArrowCursor;
+    if (shape == Qt::ArrowCursor && mode_ == InputMode::Hand && (!desktop_ || desktopCapture_)
+        && (tool_ == Tool::Pen || tool_ == Tool::Highlighter || isEraser(tool_))) {
+        const auto ink = toolCursorInk(tool_);
+        const qreal radius = tool_ == Tool::PointEraser ? eraserRadius_ : tool_ == Tool::WholeEraser ? 6 : 0;
+        if (handCursorInk_ != ink || handCursorRadius_ != radius) {
+            const int center = qCeil(std::max(radius, 4.0)) + 2;
+            QPixmap icon(2 * center + 1, 2 * center + 1);
+            icon.fill(Qt::transparent);
+            QPainter painter(&icon);
+            painter.setRenderHint(QPainter::Antialiasing);
+            paintToolCursor(painter, QPointF(center + 0.5, center + 0.5), ink, radius);
+            painter.end();
+            handCursor_ = QCursor(icon, center, center);
+            handCursorInk_ = ink;
+            handCursorRadius_ = radius;
+        }
+        if (cursor() != handCursor_)
+            setCursor(handCursor_);
+    } else if (cursor().shape() != shape) {
         setCursor(shape);
+    }
 }
 
 QRect BoardCanvas::penCursorBounds() const
@@ -859,9 +941,9 @@ QRect BoardCanvas::penCursorBounds() const
     return QRectF(*penCursor_ - QPointF(radius, radius), QSizeF(2 * radius, 2 * radius)).toAlignedRect();
 }
 
-QColor BoardCanvas::penCursorInk() const
+QColor BoardCanvas::toolCursorInk(Tool tool) const
 {
-    switch (penCursorTool_) {
+    switch (tool) {
     case Tool::Pen:
     case Tool::Line:
     case Tool::Rectangle:
@@ -870,6 +952,8 @@ QColor BoardCanvas::penCursorInk() const
         return inkColor();
     case Tool::Laser:
         return laserColor_;
+    case Tool::Highlighter:
+        return highlighterColor_;
     default:
         return {};
     }
@@ -918,8 +1002,10 @@ void BoardCanvas::updateSelectionPenFeedback()
 
 void BoardCanvas::previewPopupPen(QPointF local)
 {
-    if (QRectF(rect()).contains(local))
-        setPenCursor(local, visibleTool() == Tool::Laser ? Tool::Laser : Tool::Pen);
+    if (QRectF(rect()).contains(local)) {
+        const auto tool = visibleTool();
+        setPenCursor(local, toolCursorInk(tool).isValid() ? tool : Tool::Pen);
+    }
     else
         clearPenCursor();
 }
@@ -1331,25 +1417,8 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
     }
     if (penCursor_ && selectionPenPoint_->isHidden()) {
         painter.resetTransform();
-        if (penCursorTool_ == Tool::PointEraser || penCursorTool_ == Tool::WholeEraser) {
-            const qreal radius = penCursorTool_ == Tool::PointEraser ? eraserRadius_ : 6;
-            painter.setBrush(Qt::NoBrush);
-            painter.setPen(QPen(Qt::white, 2.5));
-            painter.drawEllipse(*penCursor_, radius, radius);
-            painter.setPen(QPen(QColor(25, 32, 42), 1));
-            painter.drawEllipse(*penCursor_, radius, radius);
-        } else if (const auto ink = penCursorInk(); ink.isValid()) {
-            painter.setPen(QPen(Qt::white, 1.25));
-            painter.setBrush(QColor(25, 32, 42));
-            painter.drawEllipse(*penCursor_, 3.75, 3.75);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(ink);
-            painter.drawEllipse(*penCursor_, 2.75, 2.75);
-        } else {
-            painter.setPen(QPen(Qt::white, 1));
-            painter.setBrush(QColor(25, 32, 42));
-            painter.drawEllipse(*penCursor_, 2.5, 2.5);
-        }
+        const qreal radius = penCursorTool_ == Tool::PointEraser ? eraserRadius_ : penCursorTool_ == Tool::WholeEraser ? 6 : 0;
+        paintToolCursor(painter, *penCursor_, toolCursorInk(penCursorTool_), radius);
     }
 }
 
@@ -1623,6 +1692,11 @@ void BoardCanvas::onPen(const PenSample &sample, bool fromToolbar)
 
 void BoardCanvas::useBoardMouse(QPointF position)
 {
+    if (mode_ == InputMode::Hand) {
+        if (!penPointer_ && !penButtonPointer_ && cursor().shape() == Qt::BlankCursor)
+            clearPenCursor();
+        return;
+    }
     if (desktop_ || mode_ != InputMode::Pen || !automaticBoardInput_ || tool_ == Tool::Cursor || tool_ == Tool::Text
         || penPointer_ || penButtonPointer_ || gesture_.source != Source::None || mousePan_)
         return;
@@ -1904,6 +1978,11 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
         object.kind = drawingKind(tool);
         object.color = inkColor();
         object.brush = brush_;
+        if (tool == Tool::Highlighter) {
+            object.color = highlighterColor_;
+            object.color.setAlpha(96);
+            object.brush.minimumWidth = object.brush.maximumWidth = highlighterWidth_;
+        }
         object.points.append({point, pressure});
         if (object.kind == ObjectKind::Stroke) {
             gesture_.strokeChunks.append(object.outline());
@@ -2664,6 +2743,8 @@ QRectF BoardCanvas::erase(QPointF from, QPointF to)
 
 void BoardCanvas::announce(const QRegion &dirty)
 {
+    if (cursor().shape() != Qt::BlankCursor)
+        updateSystemCursor();
     placeSelectionBar();
     positionTextEditor();
     if (dirty.isEmpty())

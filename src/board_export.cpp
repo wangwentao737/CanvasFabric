@@ -4,18 +4,22 @@
 #include "dialog_style.h"
 #include "ui_theme.h"
 
+#include <QBitArray>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPageLayout>
 #include <QPainter>
 #include <QPdfWriter>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSaveFile>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
 #include <QtMath>
@@ -28,7 +32,29 @@ namespace {
 
 constexpr qreal MarginMm = 10;
 constexpr qreal GapMm = 4;
-enum class ExportMode { Current, Paged, Collage };
+enum class ExportMode { Current, Paged, Collage, Range };
+
+QList<int> selectedPages(const QString &input, int count)
+{
+    static const QRegularExpression item(QStringLiteral("^([0-9]+)(?:\\s*[-–—~]\\s*([0-9]+))?$"));
+    const auto text = input.normalized(QString::NormalizationForm_KC).replace(u'、', u',');
+    QBitArray selected(count);
+    for (const auto &part : text.split(u',')) {
+        const auto match = item.match(part.trimmed());
+        if (!match.hasMatch())
+            return {};
+        const int first = match.captured(1).toInt();
+        const int last = match.hasCaptured(2) ? match.captured(2).toInt() : first;
+        if (first < 1 || last < first || last > count)
+            return {};
+        selected.fill(true, first - 1, last);
+    }
+    QList<int> pages;
+    for (int index = 0; index < count; ++index)
+        if (selected.testBit(index))
+            pages.append(index);
+    return pages;
+}
 
 struct Sheet {
     QPageLayout::Orientation orientation = QPageLayout::Portrait;
@@ -241,16 +267,27 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     options->setSpacing(10);
     body->addWidget(optionsCard);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Save)->setText(uiText("保存 PDF…"));
-    buttons->button(QDialogButtonBox::Save)->setDefault(true);
+    auto *save = buttons->button(QDialogButtonBox::Save);
+    save->setText(uiText("保存 PDF…"));
+    save->setDefault(true);
     buttons->button(QDialogButtonBox::Cancel)->setText(uiText("取消"));
+    buttons->button(QDialogButtonBox::Cancel)->setAutoDefault(false);
     layout->addWidget(buttons);
 
-    auto *range = new CanvasComboBox(optionsCard, CanvasComboBox::PopupSurface::Solid);
+    auto *range = new CanvasComboBox(optionsCard);
     range->setObjectName(QStringLiteral("pdfExportMode"));
     range->addItem(uiText("当前板页"), static_cast<int>(ExportMode::Current));
     range->addItem(uiText("全部板页逐页导出"), static_cast<int>(ExportMode::Paged));
     range->addItem(uiText("全部板页合为一页"), static_cast<int>(ExportMode::Collage));
+    range->addItem(uiText("指定页码范围"), static_cast<int>(ExportMode::Range));
+    auto *pageRanges = new QLineEdit(QString::number(currentPage + 1), optionsCard);
+    pageRanges->setObjectName(QStringLiteral("pdfExportRanges"));
+    pageRanges->setAccessibleName(uiText("指定页码范围"));
+    pageRanges->setPlaceholderText(QStringLiteral("2-5, 8"));
+    pageRanges->setMaxLength(2048);
+    auto *pageHint = new QLabel(uiText("例如 2-5, 8。按板页顺序导出。"), optionsCard);
+    pageHint->setObjectName(QStringLiteral("dialogHint"));
+    pageHint->setWordWrap(true);
     auto *background = new QCheckBox(uiText("包含当前屏幕背景"), optionsCard);
     auto *retry = new QPushButton(uiText("重新捕获"), optionsCard);
     auto *color = new CanvasComboBox(optionsCard);
@@ -269,6 +306,8 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
         background->setEnabled(static_cast<bool>(captureBackground));
     } else {
         options->addWidget(range);
+        options->addWidget(pageRanges);
+        options->addWidget(pageHint);
     }
     auto *navigation = new QWidget(optionsCard);
     auto *nav = new QVBoxLayout(navigation);
@@ -320,29 +359,56 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     };
     const auto refresh = [&] {
         const auto selectedMode = mode();
-        const bool paged = selectedMode == ExportMode::Paged;
+        const bool limited = selectedMode == ExportMode::Range;
+        const bool paged = selectedMode == ExportMode::Paged || limited;
+        const auto pageCount = static_cast<int>(tiles.size());
+        QList<int> picked;
+        pageRanges->setVisible(limited);
+        pageHint->setVisible(limited);
         if (desktop) {
             auto tile = tiles.at(currentPage);
             tile.screen = background->isChecked() ? backdrop : QImage{};
             tile.inkBackground = color->currentData().value<QColor>();
             output = {std::move(tile)};
+        } else if (limited) {
+            picked = selectedPages(pageRanges->text(), pageCount);
+            output.clear();
+            for (const int page : picked)
+                output.append(tiles.at(page));
         } else {
             output = selectedMode == ExportMode::Current ? QList<ExportTile>{tiles.at(currentPage)} : tiles;
         }
+        const QSignalBlocker blockPage(previewPage);
+        if (paged) {
+            previewPage->setMaximum(std::max(1, static_cast<int>(output.size())));
+            previewPage->setSuffix(QStringLiteral(" / %1").arg(output.size()));
+        }
+        navigation->setVisible(paged && !output.isEmpty());
+        const bool canSave = !output.isEmpty() && (!background->isChecked() || !backdrop.isNull());
+        if (save->isEnabled() != canSave) {
+            save->setEnabled(canSave);
+            if (canSave)
+                save->setDefault(true);
+        }
+        if (output.isEmpty()) {
+            summary->setText(uiText("请输入 1 至 %1 的页码，页段的起始页须小于或等于结束页。").arg(pageCount));
+            preview->updatePreview({}, {});
+            return;
+        }
         const auto shown = paged ? QList<ExportTile>{output.at(previewPage->value() - 1)} : output;
         const auto sheet = compose(shown);
-        navigation->setVisible(paged);
         previous->setEnabled(previewPage->value() > previewPage->minimum());
         next->setEnabled(previewPage->value() < previewPage->maximum());
         retry->setEnabled(background->isChecked());
         color->setEnabled(!background->isChecked());
-        buttons->button(QDialogButtonBox::Save)->setEnabled(!background->isChecked() || !backdrop.isNull());
         const auto scope = desktop ? uiText("屏幕批注")
             : selectedMode == ExportMode::Collage ? uiText("第 1～%1 板页").arg(tiles.size())
                                          : uiText("第 %1 板页").arg(currentPage + 1);
         const auto orientation = sheet.orientation == QPageLayout::Portrait ? uiText("纵向") : uiText("横向");
         summary->setText(paged ? uiText("A4 · 共 %1 页\n当前预览 %2\n四边留白 10 mm").arg(output.size()).arg(orientation)
                                : uiText("A4 %1 · 1 页\n%2\n四边留白 10 mm").arg(orientation, scope));
+        if (limited)
+            summary->setText(summary->text() + u'\n' + uiText("原板页 %1").arg(picked.at(previewPage->value() - 1) + 1));
         preview->updatePreview(sheet, shown);
     };
     const auto capture = [&] {
@@ -365,17 +431,35 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     });
     QObject::connect(retry, &QPushButton::clicked, &dialog, capture);
     QObject::connect(range, &QComboBox::currentIndexChanged, &dialog, refresh);
+    QObject::connect(range, &QComboBox::currentIndexChanged, &dialog, [&] {
+        if (mode() == ExportMode::Range) {
+            previewPage->setValue(1);
+            pageRanges->setFocus();
+            pageRanges->selectAll();
+        } else if (mode() == ExportMode::Paged) {
+            previewPage->setValue(currentPage + 1);
+        }
+    });
+    QObject::connect(pageRanges, &QLineEdit::textChanged, &dialog, [&] {
+        const QSignalBlocker blocker(previewPage);
+        previewPage->setValue(1);
+        refresh();
+    });
     QObject::connect(previewPage, &QSpinBox::valueChanged, &dialog, refresh);
     QObject::connect(previous, &QPushButton::clicked, previewPage, &QSpinBox::stepDown);
     QObject::connect(next, &QPushButton::clicked, previewPage, &QSpinBox::stepUp);
     QObject::connect(color, &QComboBox::currentIndexChanged, &dialog, refresh);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        if (output.isEmpty())
+            return;
         const auto path = chooseExportPath(&dialog, uiText("保存 PDF"), QStringLiteral("pdf"));
         if (path.isEmpty())
             return;
         QString error;
-        const bool saved = mode() == ExportMode::Paged ? savePagedPdf(path, output, error) : saveSinglePdf(path, output, error);
+        const auto selectedMode = mode();
+        const bool saved = selectedMode == ExportMode::Paged || selectedMode == ExportMode::Range
+            ? savePagedPdf(path, output, error) : saveSinglePdf(path, output, error);
         if (saved)
             dialog.accept();
         else
