@@ -2,7 +2,7 @@
 
 CanvasFabric 是面向 Windows 的白板和屏幕批注工具。可以在独立白板上书写，也可以直接在桌面或其他应用上做临时批注。
 
-![织墨白板上的文本、选中的图片和展开的插入菜单](docs/images/canvasfabric.png)
+![织墨白板中的荧光笔标记、选中的图表和带三支常用笔的新版工具栏](docs/images/canvasfabric.png)
 
 ## 下载与使用
 
