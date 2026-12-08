@@ -72,7 +72,6 @@ constexpr int PasteAnnotationHotkey = 13;
 constexpr int ToolMenuRadius = 16;
 constexpr int MenuGap = 8;
 constexpr int ShelfBottomInset = 18;
-const QColor WhiteBoard(252, 253, 252);
 const QColor BlackBoard(23, 30, 33);
 const QString ShelfStyle = QStringLiteral(
     "QFrame#shelf > QToolButton { color: #1d2a26; background: transparent;"
@@ -1579,7 +1578,7 @@ public:
             desktopPenSwitch_.penPosition(sample);
         };
         BoardDocument initial;
-        initial.pages[0].background = WhiteBoard;
+        initial.pages[0].background = theme::WhiteBoard;
         board_->setDocument(std::move(initial));
         auto &boardProject = projects_[board_];
         boardProject.recovery.setFolder(recoveryDirectory_.filePath(QStringLiteral("Whiteboard")));
@@ -2552,7 +2551,7 @@ private:
     void addBackgroundPanel(ShelfMenu &menu)
     {
         const std::array<std::pair<QString, QColor>, 6> backgrounds{{
-            {uiText("白色"), WhiteBoard}, {uiText("暖米色"), QColor(249, 243, 229)},
+            {uiText("白色"), theme::WhiteBoard}, {uiText("暖米色"), QColor(249, 243, 229)},
             {uiText("雾灰"), QColor(230, 237, 245)}, {uiText("黑色"), BlackBoard},
             {uiText("墨绿"), QColor(23, 60, 48)}, {uiText("深蓝"), QColor(35, 55, 79)}
         }};

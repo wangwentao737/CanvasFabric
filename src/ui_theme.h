@@ -9,6 +9,7 @@ inline const QColor Ink(29, 42, 38);
 inline const QColor Muted(83, 99, 93);
 inline const QColor Jade(8, 118, 84);
 inline const QColor Border(215, 225, 220);
+inline const QColor WhiteBoard(252, 253, 252);
 inline const QColor PreviewSurface(235, 241, 238);
 
 inline void drawPreviewSurface(QPainter &painter, const QRect &rect)

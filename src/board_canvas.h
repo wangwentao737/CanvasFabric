@@ -153,6 +153,28 @@ private:
         QPainterPath path;
     };
 
+    struct MoveLayer {
+        QPointF origin;
+        QImage image;
+        bool selected;
+    };
+
+    struct MovePreviewKey {
+        QTransform view;
+        QSize size;
+        qreal ratio;
+        QUuid page;
+        quint64 revision;
+        QSet<QUuid> selected;
+
+        bool operator==(const MovePreviewKey &) const = default;
+    };
+
+    struct MovePreview {
+        MovePreviewKey key;
+        QList<MoveLayer> layers;
+    };
+
     struct Gesture {
         Source source = Source::None;
         Action action = Action::None;
@@ -170,6 +192,8 @@ private:
         QImage strokeLayer;
         QTransform strokeLayerView;
         QList<QPointF> lasso;
+        QRectF lassoBounds;
+        QRectF moveBounds;
         std::optional<BoardDocument> erased;
         QList<QPointF> eraseTrace;
         QImage eraseLayer;
@@ -220,6 +244,7 @@ private:
     QWidget *textEditorPanelAt(QPointF local) const;
     void positionTextEditor();
     bool handleTextEditorPen(const PenSample &sample);
+    QColor whiteboardBackground() const;
     QColor inkColor() const;
     void addLaserPoint(QPointF point, bool first);
     void clearLaserStrokes();
@@ -235,6 +260,9 @@ private:
     bool inkLayerMatches() const;
     bool eraseLayerMatches(const Gesture &gesture) const;
     void rebuildInkLayer();
+    MovePreviewKey movePreviewKey() const;
+    void requestMovePreview();
+    static QList<MoveLayer> renderMoveLayers(const QList<BoardObject> &objects, const MovePreviewKey &key);
     void updateStrokeLayer();
     void ensureEraseLayer();
     void maskErasedSegment(QPointF from, QPointF to);
@@ -244,7 +272,9 @@ private:
     QTransform transform() const;
     QPointF modelPosition(QPointF local) const;
     QPainterPath marquee(const Gesture &gesture) const;
+    QRectF selectionModelBounds();
     QRectF visibleSelection();
+    QRect movePreviewPaintBounds(QPointF offset) const;
     QList<BoardObject> selectedObjects() const;
     void placeSelectionBar();
 
@@ -285,6 +315,8 @@ private:
     QTransform inkLayerView_;
     QUuid inkLayerPage_;
     BoardGeometryCache inkGeometry_;
+    std::optional<MovePreview> movePreview_;
+    bool movePreviewPending_ = false;
     QTimer zoomPreviewTimer_;
     Gesture gesture_;
     TouchState touch_;

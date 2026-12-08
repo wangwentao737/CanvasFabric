@@ -14,10 +14,12 @@
 #include <QLineEdit>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPlainTextEdit>
 #include <QPainter>
 #include <QPdfWriter>
 #include <QPushButton>
+#include <QScreen>
 #include <QSignalSpy>
 #include <QToolButton>
 #include <QTemporaryDir>
@@ -26,6 +28,7 @@
 #include <algorithm>
 #include <future>
 #include <initializer_list>
+#include <utility>
 
 namespace canvasfabric {
 
@@ -61,6 +64,88 @@ public:
             }
         }
         return true;
+    }
+
+    static bool lassoMoveRepaintsLocallyAndPreservesStacking(PenInput &pen)
+    {
+        BoardCanvas board(pen);
+        board.resize(640, 360);
+        BoardDocument document;
+        auto &page = document.pages.first();
+        page.size = board.size();
+        const auto picture = [](QRectF bounds, QColor color) {
+            BoardObject object;
+            object.kind = ObjectKind::Image;
+            object.points = {{bounds.topLeft(), {}}, {bounds.bottomRight(), {}}};
+            object.image = QImage(20, 20, QImage::Format_ARGB32_Premultiplied);
+            object.image.fill(color);
+            return object;
+        };
+        page.objects = {picture({70, 65, 80, 80}, Qt::red), picture({278, 128, 102, 96}, Qt::blue),
+                        picture({100, 113, 60, 57}, Qt::green)};
+        board.setDocument(std::move(document));
+        board.setTool(Tool::Lasso);
+        board.show();
+
+        class PaintWatch final : public QObject {
+        public:
+            QRegion visited;
+        private:
+            bool eventFilter(QObject *, QEvent *event) override
+            {
+                if (event->type() == QEvent::Paint)
+                    visited += static_cast<QPaintEvent *>(event)->region();
+                return false;
+            }
+        } watch;
+        board.installEventFilter(&watch);
+        const auto repaint = [&] {
+            QCoreApplication::processEvents();
+            return std::exchange(watch.visited, {});
+        };
+        const auto pixel = [&](QPoint point) {
+            const auto frame = board.screen()->grabWindow(board.winId());
+            return frame.toImage().pixelColor((QPointF(point) * frame.devicePixelRatio()).toPoint());
+        };
+
+        board.start(BoardCanvas::Source::Mouse, {52, 50}, {}, Tool::Lasso);
+        repaint();
+        board.move({180, 52}, {});
+        const auto marqueePaint = repaint();
+        if (!marqueePaint.contains(QPoint(120, 51)) || marqueePaint.contains(QPoint(500, 300)))
+            return false;
+        board.move({180, 182}, {});
+        board.move({52, 182}, {});
+        board.finish({52, 50});
+        if (board.selection_.size() != 2 || !board.movePreviewPending_)
+            return false;
+
+        board.start(BoardCanvas::Source::Mouse, {110, 107}, {}, Tool::Lasso);
+        board.move({330, 177}, {});
+        const auto firstFrame = board.grab();
+        const auto handle = (board.visibleSelection().bottomRight() * firstFrame.devicePixelRatio()).toPoint();
+        const auto firstHandle = firstFrame.toImage().pixelColor(handle);
+        if (firstHandle.green() <= firstHandle.red() || firstHandle.green() <= firstHandle.blue()
+            || !QTest::qWaitFor([&] { return board.movePreview_ && !board.movePreview_->layers.isEmpty(); }, 1500))
+            return false;
+        repaint();
+        if (pixel({312, 151}) != Qt::blue || pixel({343, 201}) != Qt::green || pixel({85, 88}) != Qt::white)
+            return false;
+        board.move({335, 179}, {});
+        const auto movePaint = repaint();
+        if (!movePaint.contains(QPoint(335, 179)) || movePaint.contains(QPoint(620, 330))
+            || pixel({312, 151}) != Qt::blue || pixel({343, 201}) != Qt::green)
+            return false;
+
+        board.finish({335, 179});
+        repaint();
+        if (pixel({312, 151}) != Qt::blue || pixel({343, 201}) != Qt::green || !board.canUndo())
+            return false;
+        board.undo();
+        repaint();
+        if (!QTest::qWaitFor([&] { return !board.movePreviewPending_; }, 1500) || board.movePreview_)
+            return false;
+        return pixel({85, 88}) == Qt::red && pixel({343, 201}) == Qt::blue && !board.canUndo();
     }
 
     static bool pannedAndZoomedInkMatchesAFullRedraw(PenInput &pen)
@@ -795,6 +880,84 @@ public:
             || !board.synchronize(reopened, true) || !board.remove() || board.restore(reopened, false))
             return false;
         return QDir(board.folder()).entryList(filter, QDir::Files).size() == 10;
+    }
+
+    static bool opensAnnotationBackupForWhiteboardEditing(PenInput &pen)
+    {
+        QTemporaryDir files;
+        if (!files.isValid())
+            return false;
+
+        BoardCanvas annotation(pen, nullptr, true);
+        auto document = annotation.document();
+        auto &page = document.pages.first();
+        page.size = QSizeF(640, 360);
+        BoardObject red;
+        red.color = Qt::red;
+        red.points = {{QPointF(80, 80), 0.4}, {QPointF(220, 80), 0.4}};
+        page.objects = {red};
+        annotation.setDocument(std::move(document), false);
+        ProjectRecovery recovery;
+        recovery.setFolder(files.path());
+        if (!recovery.synchronize(annotation, true))
+            return false;
+
+        const auto backups = QDir(files.path()).entryList({QStringLiteral("backup-*.canvasfabric")}, QDir::Files);
+        if (backups.size() != 1)
+            return false;
+        QString error;
+        auto reopened = openBoard(files.filePath(backups.first()), error);
+        if (!reopened)
+            return false;
+
+        BoardCanvas board(pen);
+        board.resize(640, 360);
+        board.show();
+        board.setDocument(std::move(*reopened), false);
+        const auto frame = [&] {
+            QCoreApplication::processEvents();
+            return board.screen()->grabWindow(board.winId()).toImage();
+        };
+        const auto original = frame();
+        if (original.isNull() || board.page().background.alpha() != 0
+            || board.page().objects.size() != 1 || board.page().objects.first().id != red.id)
+            return false;
+
+        PenSample sample;
+        sample.pointer = 41;
+        sample.device = 3;
+        const auto send = [&](PenPhase phase, QPointF position, quint32 switches = 0) {
+            sample.phase = phase;
+            sample.local = position;
+            sample.signalsHeld = switches;
+            sample.pressure = phase == PenPhase::Down || phase == PenPhase::Move ? 0.5 : 0.0;
+            board.onPen(sample);
+        };
+
+        send(PenPhase::Hover, {180, 255}, Eraser);
+        const bool ringWasVisible = frame() != original;
+        send(PenPhase::Hover, {420, 250}, Eraser);
+        frame();
+        send(PenPhase::Cancel, {420, 250});
+        const bool noCursorTrail = frame() == original;
+
+        send(PenPhase::Down, {160, 190});
+        send(PenPhase::Move, {330, 190});
+        send(PenPhase::Up, {330, 190});
+        send(PenPhase::Cancel, {330, 190});
+        const auto written = frame();
+        const bool inkIsVisible = board.page().objects.size() == 2
+            && board.page().objects.last().color.lightness() < 100 && written != original;
+        if (!inkIsVisible || !ringWasVisible || !noCursorTrail)
+            qWarning() << "Annotation backup: visible ink" << inkIsVisible
+                       << "visible eraser" << ringWasVisible << "clear after hover" << noCursorTrail;
+
+        const auto savedPath = files.filePath(QStringLiteral("round-trip.canvasfabric"));
+        if (!saveBoard(savedPath, board.document(), error))
+            return false;
+        const auto roundTrip = openBoard(savedPath, error);
+        return inkIsVisible && ringWasVisible && noCursorTrail && roundTrip
+            && roundTrip->pages.first().background.alpha() == 0 && roundTrip->pages.first().objects.size() == 2;
     }
 
     static bool insertsSelectedPdfPage(PenInput &pen)
@@ -1761,6 +1924,7 @@ int main(int argc, char **argv)
     const bool handCursorPassed = BoardEditingTest::handModeUsesToolCursor(pen);
     const bool highlighterPassed = BoardEditingTest::highlighterStaysTranslucentInProjectAndPdf(pen);
     const bool mousePanPassed = BoardEditingTest::middleMousePansOnlyWhiteboard(pen);
+    const bool localLassoPassed = BoardEditingTest::lassoMoveRepaintsLocallyAndPreservesStacking(pen);
     const bool viewRenderPassed = BoardEditingTest::pannedAndZoomedInkMatchesAFullRedraw(pen);
     const bool textPassed = BoardEditingTest::textCanBeEnteredEditedAndExported(pen);
     const bool textBoxPassed = BoardEditingTest::textBoxDragAndFormatting(pen);
@@ -1768,6 +1932,7 @@ int main(int argc, char **argv)
     const bool clipboardPassed = BoardEditingTest::clipboardContentPastesAsEditableObjects(pen);
     const bool imageLassoPassed = BoardEditingTest::desktopLassoSelectsRotatedImages(pen);
     const bool recoveryPassed = BoardEditingTest::projectRecoveryKeepsLatestTen(pen);
+    const bool annotationBackupPassed = BoardEditingTest::opensAnnotationBackupForWhiteboardEditing(pen);
     const bool pdfImportPassed = BoardEditingTest::insertsSelectedPdfPage(pen);
     const bool pdfBatchPassed = BoardEditingTest::boardPagesAndPdfBatchesRoundTrip(pen);
     const bool boardInputPassed = BoardEditingTest::whiteboardSwitchesToCursorOnMouseInPenMode(pen);
@@ -1811,6 +1976,8 @@ int main(int argc, char **argv)
         qCritical("The highlighter did not keep its width, color and transparency through project and PDF export.");
     if (!mousePanPassed)
         qCritical("Middle-mouse dragging did not pan the whiteboard without editing or panned desktop annotations.");
+    if (!localLassoPassed)
+        qCritical("Lasso preview repainted outside its area, or moving a selection changed the layer order.");
     if (!viewRenderPassed)
         qCritical("The panned or settled zoom ink differed from a full redraw, or no zoom preview was shown.");
     if (!textPassed)
@@ -1825,6 +1992,8 @@ int main(int argc, char **argv)
         qCritical("Annotation lasso did not select and move only the intersecting rotated image.");
     if (!recoveryPassed)
         qCritical("Project recovery did not preserve and reopen the latest ten independent copies.");
+    if (!annotationBackupPassed)
+        qCritical("A transparent annotation backup lost pen contrast or left the eraser cursor on the whiteboard.");
     if (!pdfImportPassed)
         qCritical("The Windows PDF renderer did not import and persist the selected page.");
     if (!pdfBatchPassed)
@@ -1834,7 +2003,7 @@ int main(int argc, char **argv)
     return lassoPassed && eraserPassed && intermittentSidePassed && recordedEraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
         && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed && sideLassoPreviewPassed
         && laserFadePassed && laserSideErasePassed && selectionPointerPassed && penCursorColorPassed && handCursorPassed
-        && highlighterPassed && mousePanPassed && viewRenderPassed
+        && highlighterPassed && mousePanPassed && localLassoPassed && viewRenderPassed
         && textPassed && textBoxPassed && imagePassed && clipboardPassed && imageLassoPassed && boardInputPassed
-        && recoveryPassed && pdfImportPassed && pdfBatchPassed ? 0 : 1;
+        && recoveryPassed && annotationBackupPassed && pdfImportPassed && pdfBatchPassed ? 0 : 1;
 }

@@ -10,6 +10,7 @@
 #include <QContextMenuEvent>
 #include <QCryptographicHash>
 #include <QFrame>
+#include <QFutureWatcher>
 #include <QFontMetricsF>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -39,10 +40,12 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QtMath>
+#include <QtConcurrentRun>
 #include <qt_windows.h>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace canvasfabric {
@@ -1200,6 +1203,112 @@ void BoardCanvas::rebuildInkLayer()
                   textEdit_ ? textEdit_->object.id : QUuid{});
 }
 
+BoardCanvas::MovePreviewKey BoardCanvas::movePreviewKey() const
+{
+    return {transform(), size(), devicePixelRatioF(), page().id, revision(), selection_};
+}
+
+void BoardCanvas::requestMovePreview()
+{
+    if (!hasSelection() || textEdit_)
+        return;
+
+    const auto key = movePreviewKey();
+    if (movePreview_ && movePreview_->key == key)
+        return;
+    if (movePreviewPending_)
+        return;
+    if (selection_.size() == page().objects.size() && inkLayerMatches()) {
+        const auto bounds = gesture_.action == Action::Move ? gesture_.moveBounds : selectionModelBounds();
+        if (QRectF(rect()).contains(key.view.mapRect(bounds).adjusted(-2, -2, 2, 2))) {
+            movePreview_ = MovePreview{key, {MoveLayer{{}, inkLayer_, true}}};
+            return;
+        }
+    }
+
+    movePreviewPending_ = true;
+    auto *watcher = new QFutureWatcher<QList<MoveLayer>>(this);
+    connect(watcher, &QFutureWatcher<QList<MoveLayer>>::finished, this, [this, watcher, key] {
+        movePreviewPending_ = false;
+        if (key == movePreviewKey() && !textEdit_) {
+            movePreview_ = MovePreview{key, watcher->result()};
+            if (gesture_.action == Action::Move && !gesture_.move.isNull()) {
+                update(QRegion(movePreviewPaintBounds({})).united(movePreviewPaintBounds(gesture_.move)));
+            }
+        } else {
+            requestMovePreview();
+        }
+        watcher->deleteLater();
+    });
+    watcher->setFuture(QtConcurrent::run(&BoardCanvas::renderMoveLayers, page().objects, key));
+}
+
+QList<BoardCanvas::MoveLayer> BoardCanvas::renderMoveLayers(const QList<BoardObject> &objects,
+                                                          const MovePreviewKey &key)
+{
+    struct Run {
+        qsizetype first;
+        qsizetype end;
+        bool selected;
+        QRectF bounds;
+        QRect pixels;
+    };
+    QList<Run> runs;
+    BoardGeometryCache geometry;
+    const QRectF viewport(QPointF{}, key.size);
+    // Only combine consecutive objects. This keeps ink, text and images in their original paint order.
+    for (qsizetype i = 0; i < objects.size(); ++i) {
+        const auto &object = objects.at(i);
+        const bool selected = key.selected.contains(object.id);
+        if (runs.isEmpty() || runs.constLast().selected != selected)
+            runs.append(Run{i, i, selected, {}, {}});
+        auto &run = runs.last();
+        run.end = i + 1;
+        const auto bounds = key.view.mapRect(geometry.bounds(object)).adjusted(-2, -2, 2, 2);
+        run.bounds = run.bounds.united(selected ? bounds : bounds.intersected(viewport));
+    }
+
+    // Very fragmented or oversized selections use the cached vector outlines instead.
+    constexpr qsizetype maxLayers = 256;
+    constexpr qint64 maxPixels = 24 * 1024 * 1024;
+    if (runs.size() > maxLayers)
+        return {};
+    qint64 remaining = maxPixels;
+    for (auto &run : runs) {
+        if (run.bounds.isEmpty())
+            continue;
+        const QRectF pixels(run.bounds.topLeft() * key.ratio, run.bounds.size() * key.ratio);
+        constexpr auto maxCoordinate = std::numeric_limits<int>::max() / 2;
+        if (pixels.left() < -maxCoordinate || pixels.top() < -maxCoordinate
+            || pixels.right() > maxCoordinate || pixels.bottom() > maxCoordinate
+            || pixels.width() * pixels.height() > remaining)
+            return {};
+        run.pixels = pixels.toAlignedRect();
+        remaining -= qint64(run.pixels.width()) * run.pixels.height();
+        if (remaining < 0)
+            return {};
+    }
+    QList<MoveLayer> layers;
+    for (const auto &run : std::as_const(runs)) {
+        if (run.pixels.isEmpty())
+            continue;
+        QImage image(run.pixels.size(), QImage::Format_ARGB32_Premultiplied);
+        if (image.isNull())
+            return {};
+        image.setDevicePixelRatio(key.ratio);
+        image.fill(Qt::transparent);
+        const auto origin = QPointF(run.pixels.topLeft()) / key.ratio;
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setTransform(key.view * QTransform::fromTranslate(-origin.x(), -origin.y()));
+        for (auto i = run.first; i < run.end; ++i)
+            paintObject(painter, objects.at(i), &geometry);
+        painter.end();
+        layers.append(MoveLayer{origin, std::move(image), run.selected});
+    }
+    return layers;
+}
+
 void BoardCanvas::updateStrokeLayer()
 {
     if (inkLayer_.isNull()) {
@@ -1276,7 +1385,7 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
 {
     QPainter painter(this);
     if (!desktop_)
-        painter.fillRect(event->rect(), page().background);
+        painter.fillRect(event->rect(), whiteboardBackground());
     else {
         painter.setCompositionMode(QPainter::CompositionMode_Source);
         painter.fillRect(event->rect(), QColor(0, 0, 0, 1));
@@ -1284,8 +1393,29 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
     }
     painter.setRenderHint(QPainter::Antialiasing);
     const auto view = transform();
-    const bool transforming = gesture_.action == Action::Move || gesture_.action == Action::Scale
-        || gesture_.action == Action::Rotate;
+    const bool moving = gesture_.action == Action::Move && !gesture_.move.isNull();
+    bool hasMoveLayers = false;
+    bool waitingForMoveLayers = false;
+    if (moving) {
+        requestMovePreview();
+        waitingForMoveLayers = !movePreview_ || movePreview_->key != movePreviewKey();
+        const auto offset = gesture_.move * view.m11();
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        if (!waitingForMoveLayers) {
+            hasMoveLayers = !movePreview_->layers.isEmpty();
+            for (const auto &layer : movePreview_->layers)
+                painter.drawImage(layer.origin + (layer.selected ? offset : QPointF{}), layer.image);
+        } else if (selection_.size() == page().objects.size() && inkLayerMatches()) {
+            // The whole visible page can already move from the committed layer.
+            // The worker supplies any portions that were originally outside the viewport.
+            painter.drawImage(offset, inkLayer_);
+            hasMoveLayers = true;
+        }
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    }
+    // Keep the committed ink visible and move the outline immediately while the worker renders the layers.
+    const bool transforming = (moving && (!waitingForMoveLayers || hasMoveLayers))
+        || gesture_.action == Action::Scale || gesture_.action == Action::Rotate;
     const bool erasing = gesture_.eraseChanged;
     const bool previewZoom = zoomPreviewTimer_.isActive() && gesture_.source == Source::None
         && !inkLayer_.isNull() && inkLayerPage_ == page().id && view.m11() != inkLayerView_.m11();
@@ -1310,13 +1440,20 @@ void BoardCanvas::paintEvent(QPaintEvent *event)
             painter.drawImage(QPointF(), layer);
     }
     painter.setTransform(view);
-    if (transforming || (erasing ? gesture_.eraseLayer.isNull() : inkLayer_.isNull())) {
+    if (transforming ? !hasMoveLayers : (erasing ? gesture_.eraseLayer.isNull() : inkLayer_.isNull())) {
         const auto dirty = view.inverted().mapRect(QRectF(event->rect()).adjusted(-2, -2, 2, 2));
         const auto &objects = erasing ? gesture_.erased->pages.at(pageIndex_).objects : page().objects;
         for (const auto &object : objects) {
             if (textEdit_ && object.id == textEdit_->object.id)
                 continue;
-            if (transforming && selection_.contains(object.id)) {
+            if (moving && transforming && selection_.contains(object.id)) {
+                if (inkGeometry_.bounds(object).translated(gesture_.move).intersects(dirty)) {
+                    painter.save();
+                    painter.translate(gesture_.move);
+                    paintObject(painter, object, &inkGeometry_);
+                    painter.restore();
+                }
+            } else if (transforming && selection_.contains(object.id)) {
                 auto adjusted = object;
                 adjusted.transform(gesture_.scale, gesture_.anchor, gesture_.move);
                 adjusted.imageRotation += gesture_.rotation;
@@ -1960,6 +2097,7 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
     } else if (tool == Tool::RectangleSelection || tool == Tool::Lasso) {
         gesture_.action = Action::Select;
         gesture_.lasso.append(point);
+        gesture_.lassoBounds = QRectF(point, point);
     } else if (eraser) {
         clearLaserStrokes();
         clearSelection();
@@ -1991,6 +2129,10 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
             object.points.append({point, pressure});
         }
         inkDirty = object.approximateBounds();
+    }
+    if (gesture_.action == Action::Move) {
+        gesture_.moveBounds = selectionModelBounds();
+        requestMovePreview();
     }
     placeSelectionBar();
     if (hadSelection || (gesture_.action != Action::Draw && gesture_.action != Action::Erase))
@@ -2040,15 +2182,35 @@ void BoardCanvas::move(QPointF local, std::optional<qreal> pressure)
         if (position != gesture_.last)
             dirty = erase(gesture_.last, position);
         break;
-    case Action::Select:
-        if (position != gesture_.last && gesture_.tool == Tool::Lasso)
+    case Action::Select: {
+        if (position == gesture_.last)
+            return;
+        const auto view = transform();
+        const auto region = [&view](QRectF bounds) {
+            return view.mapRect(bounds).adjusted(-4, -4, 4, 4).toAlignedRect();
+        };
+        if (gesture_.tool == Tool::Lasso) {
             gesture_.lasso.append(position);
-        redrawAll = true;
-        break;
-    case Action::Move:
+            const auto bounds = gesture_.lassoBounds;
+            gesture_.lassoBounds.setCoords(std::min(bounds.left(), position.x()), std::min(bounds.top(), position.y()),
+                                          std::max(bounds.right(), position.x()), std::max(bounds.bottom(), position.y()));
+            update(region(gesture_.lassoBounds));
+        } else {
+            update(QRegion(region(QRectF(gesture_.start, gesture_.last).normalized()))
+                .united(region(QRectF(gesture_.start, position).normalized())));
+        }
+        gesture_.last = position;
+        return;
+    }
+    case Action::Move: {
+        if (position == gesture_.last)
+            return;
+        const auto previous = gesture_.move;
         gesture_.move = position - gesture_.start;
-        redrawAll = true;
-        break;
+        gesture_.last = position;
+        update(QRegion(movePreviewPaintBounds(previous)).united(movePreviewPaintBounds(gesture_.move)));
+        return;
+    }
     case Action::Scale: {
         const auto diagonal = gesture_.start - gesture_.anchor;
         const auto length = QPointF::dotProduct(diagonal, diagonal);
@@ -2204,11 +2366,27 @@ void BoardCanvas::clearSelection()
 {
     selection_.clear();
     selectionPath_ = {};
+    movePreview_.reset();
+}
+
+QColor BoardCanvas::whiteboardBackground() const
+{
+    const auto &background = page().background;
+    if (background.alpha() == 255)
+        return background;
+
+    // Annotation projects keep their transparency on disk. The opaque whiteboard
+    // needs a fully painted background to clear the previous cursor and stroke preview.
+    const auto &paper = theme::WhiteBoard;
+    const auto alpha = background.alphaF();
+    return QColor::fromRgbF(std::lerp(paper.redF(), background.redF(), alpha),
+                            std::lerp(paper.greenF(), background.greenF(), alpha),
+                            std::lerp(paper.blueF(), background.blueF(), alpha));
 }
 
 QColor BoardCanvas::inkColor() const
 {
-    return !desktop_ && color_ == DefaultInk && page().background.lightness() < 100 ? LightInk : color_;
+    return !desktop_ && color_ == DefaultInk && whiteboardBackground().lightness() < 100 ? LightInk : color_;
 }
 
 QRectF BoardCanvas::textDragRect(const Gesture &gesture) const
@@ -2259,7 +2437,7 @@ void BoardCanvas::openTextEditor(QPointF position, QRectF region, QUuid requeste
     auto *frame = new QFrame(this);
     frame->setObjectName(QStringLiteral("canvasTextBox"));
     const auto background = desktop_ ? (object.color.lightness() > 178 ? QColor(33, 43, 58) : QColor(250, 253, 255))
-                                     : page().background.lighter(105);
+                                     : whiteboardBackground().lighter(105);
     const bool dark = background.lightness() < 128;
     const auto border = dark ? QStringLiteral("#91c3ae") : QStringLiteral("#78ac95");
     frame->setStyleSheet(QStringLiteral(
@@ -2663,6 +2841,7 @@ void BoardCanvas::select(const Gesture &gesture)
             selectionPath_ = region;
     }
     announce();
+    requestMovePreview();
 }
 
 const BoardObject *BoardCanvas::objectAt(QPointF position)
@@ -2684,8 +2863,10 @@ void BoardCanvas::commit(BoardDocument document, bool keepInkLayer, const QRegio
 {
     if (!keepInkLayer)
         inkLayer_ = {};
+    movePreview_.reset();
     history_.commit(std::move(document));
     announce(keepInkLayer ? dirty : QRegion{});
+    requestMovePreview();
 }
 
 void BoardCanvas::afterRevision(const QUuid &visiblePage, int fallback)
@@ -2809,7 +2990,15 @@ QPainterPath BoardCanvas::marquee(const Gesture &gesture) const
     return path;
 }
 
-QRectF BoardCanvas::visibleSelection()
+QRect BoardCanvas::movePreviewPaintBounds(QPointF offset) const
+{
+    const auto bounds = selectionPath_.isEmpty() ? gesture_.moveBounds
+        : gesture_.moveBounds.united(selectionPath_.controlPointRect());
+    // The rotation handle can switch sides as an image approaches the top edge.
+    return transform().mapRect(bounds.translated(offset)).adjusted(-12, -38, 12, 38).toAlignedRect();
+}
+
+QRectF BoardCanvas::selectionModelBounds()
 {
     QRectF bounds;
     for (const auto &object : page().objects) {
@@ -2823,6 +3012,12 @@ QRectF BoardCanvas::visibleSelection()
             bounds = bounds.united(inkGeometry_.outline(object).boundingRect());
         }
     }
+    return bounds;
+}
+
+QRectF BoardCanvas::visibleSelection()
+{
+    auto bounds = gesture_.action == Action::Move ? gesture_.moveBounds : selectionModelBounds();
     if (gesture_.action == Action::Move || gesture_.action == Action::Scale) {
         const auto top = gesture_.anchor + (bounds.topLeft() - gesture_.anchor) * gesture_.scale + gesture_.move;
         bounds = QRectF(top, bounds.size() * gesture_.scale);
