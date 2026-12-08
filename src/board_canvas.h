@@ -267,6 +267,8 @@ private:
     void ensureEraseLayer();
     void maskErasedSegment(QPointF from, QPointF to);
     void announce(const QRegion &dirty = {});
+    void updateView();
+    void panBy(QPointF delta);
     void panWithMouse(QPointF local);
     void zoomAt(QPointF local, qreal factor);
     QTransform transform() const;
@@ -315,6 +317,9 @@ private:
     QTransform inkLayerView_;
     QUuid inkLayerPage_;
     BoardGeometryCache inkGeometry_;
+    QList<QRectF> committedInkBounds_;
+    quint64 committedInkBoundsRevision_ = 0;
+    QUuid committedInkBoundsPage_;
     std::optional<MovePreview> movePreview_;
     bool movePreviewPending_ = false;
     QTimer zoomPreviewTimer_;

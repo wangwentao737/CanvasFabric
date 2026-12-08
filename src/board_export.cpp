@@ -32,6 +32,10 @@ namespace {
 
 constexpr qreal MarginMm = 10;
 constexpr qreal GapMm = 4;
+constexpr int PdfResolution = 300;
+constexpr int DenseInkResolution = 600;
+constexpr qsizetype PdfVectorBudget = 30'000;
+constexpr qsizetype PdfStrokeRunBudget = 2'500;
 enum class ExportMode { Current, Paged, Collage, Range };
 
 QList<int> selectedPages(const QString &input, int count)
@@ -61,6 +65,7 @@ struct Sheet {
     QSizeF sizeMm{210, 297};
     QSizeF usable() const { return sizeMm - QSizeF(2 * MarginMm, 2 * MarginMm); }
     QList<QRectF> cells;
+    QList<QRectF> crops;
     qreal smallestScale = 0;
 };
 
@@ -73,8 +78,13 @@ Sheet compose(const QList<ExportTile> &tiles)
 {
     Sheet best;
     QSizeF largest(1, 1);
-    for (const auto &tile : tiles)
-        largest = largest.expandedTo(cropFor(tile).size());
+    QList<QRectF> crops;
+    crops.reserve(tiles.size());
+    for (const auto &tile : tiles) {
+        const auto crop = cropFor(tile);
+        largest = largest.expandedTo(crop.size());
+        crops.append(crop);
+    }
     int columns = 1;
     int rows = 1;
     const int total = static_cast<int>(tiles.size());
@@ -100,6 +110,7 @@ Sheet compose(const QList<ExportTile> &tiles)
     }
     if (total == 0)
         return best;
+    best.crops = std::move(crops);
     const auto space = best.usable();
     const qreal gap = std::min({GapMm, space.width() / (2 * columns), space.height() / (2 * rows)});
     const qreal width = (space.width() - (columns - 1) * gap) / columns;
@@ -112,9 +123,81 @@ Sheet compose(const QList<ExportTile> &tiles)
     return best;
 }
 
-void drawTile(QPainter &painter, const ExportTile &tile, const QRectF &target)
+bool drawDenseInk(QPainter &painter, const QList<BoardObject> &objects, qsizetype first, qsizetype end,
+                  const QRectF &crop)
 {
-    const auto crop = cropFor(tile);
+    QRectF bounds;
+    for (auto i = first; i < end; ++i)
+        bounds = bounds.united(objects.at(i).approximateBounds());
+    const auto transform = painter.deviceTransform();
+    constexpr qreal resolutionFactor = qreal(DenseInkResolution) / PdfResolution;
+    const auto bleed = 2 / (transform.m11() * resolutionFactor);
+    bounds = bounds.adjusted(-bleed, -bleed, bleed, bleed).intersected(crop);
+    if (bounds.isEmpty())
+        return true;
+    const auto size = transform.mapRect(bounds).size() * resolutionFactor;
+    QImage image(QSize(std::max(1, qCeil(size.width())), std::max(1, qCeil(size.height()))),
+                 QImage::Format_ARGB32_Premultiplied);
+    if (image.isNull())
+        return false;
+    image.fill(Qt::transparent);
+    QPainter raster(&image);
+    raster.setRenderHint(QPainter::Antialiasing);
+    raster.scale(image.width() / bounds.width(), image.height() / bounds.height());
+    raster.translate(-bounds.topLeft());
+    for (auto i = first; i < end; ++i)
+        paintObject(raster, objects.at(i));
+    raster.end();
+    painter.drawImage(bounds, image);
+    return true;
+}
+
+void drawTileContent(QPainter &painter, const ExportTile &tile, const QRectF &crop, bool compactInk)
+{
+    if (!tile.screen.isNull())
+        painter.drawImage(QRectF(QPointF(), tile.page.size), tile.screen);
+    else
+        painter.fillRect(crop, tile.desktop ? tile.inkBackground : tile.page.background);
+    const auto &objects = tile.page.objects;
+    if (!compactInk) {
+        paintObjects(painter, objects);
+        return;
+    }
+    // Merge consecutive ink only, keeping original images and vector objects in their paint order.
+    for (qsizetype first = 0; first < objects.size();) {
+        if (objects.at(first).kind != ObjectKind::Stroke) {
+            paintObject(painter, objects.at(first++));
+            continue;
+        }
+        qsizetype end = first;
+        qsizetype cost = 0;
+        do {
+            cost += std::max<qsizetype>(8, objects.at(end++).points.size());
+        } while (end < objects.size() && objects.at(end).kind == ObjectKind::Stroke);
+        if (cost < PdfStrokeRunBudget || !drawDenseInk(painter, objects, first, end, crop)) {
+            for (auto i = first; i < end; ++i)
+                paintObject(painter, objects.at(i));
+        }
+        first = end;
+    }
+}
+
+bool densePdfSheet(const QList<ExportTile> &tiles)
+{
+    qsizetype remaining = PdfVectorBudget;
+    for (const auto &tile : tiles) {
+        for (const auto &object : tile.page.objects) {
+            const auto count = object.kind == ObjectKind::Text ? object.text.size() : object.points.size();
+            remaining -= std::max<qsizetype>(8, count);
+            if (remaining < 0)
+                return true;
+        }
+    }
+    return false;
+}
+
+void drawTile(QPainter &painter, const ExportTile &tile, const QRectF &crop, const QRectF &target, bool compactInk)
+{
     const qreal scale = std::min(target.width() / crop.width(), target.height() / crop.height());
     const QSizeF content = crop.size() * scale;
     const QRectF placement(target.center() - QPointF(content.width() / 2, content.height() / 2), content);
@@ -123,15 +206,12 @@ void drawTile(QPainter &painter, const ExportTile &tile, const QRectF &target)
     painter.translate(placement.topLeft());
     painter.scale(scale, scale);
     painter.translate(-crop.topLeft());
-    if (!tile.screen.isNull())
-        painter.drawImage(QRectF(QPointF(), tile.page.size), tile.screen);
-    else
-        painter.fillRect(crop, tile.desktop ? tile.inkBackground : tile.page.background);
-    paintObjects(painter, tile.page.objects);
+    drawTileContent(painter, tile, crop, compactInk);
     painter.restore();
 }
 
-void drawContent(QPainter &painter, const QRectF &target, const Sheet &sheet, const QList<ExportTile> &tiles)
+void drawContent(QPainter &painter, const QRectF &target, const Sheet &sheet, const QList<ExportTile> &tiles,
+                 bool compactInk = false)
 {
     painter.save();
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
@@ -139,11 +219,11 @@ void drawContent(QPainter &painter, const QRectF &target, const Sheet &sheet, co
     const auto usable = sheet.usable();
     painter.scale(target.width() / usable.width(), target.height() / usable.height());
     for (qsizetype i = 0; i < tiles.size(); ++i)
-        drawTile(painter, tiles.at(i), sheet.cells.at(i));
+        drawTile(painter, tiles.at(i), sheet.crops.at(i), sheet.cells.at(i), compactInk);
     painter.restore();
 }
 
-bool writePdf(const QString &fileName, const QList<ExportTile> &tiles, bool paged, QString &error)
+bool writePdf(const QString &fileName, const QList<ExportTile> &tiles, bool paged, QString &error, bool vectorInk)
 {
     if (tiles.isEmpty()) {
         error = uiText("没有要导出的板页。");
@@ -159,7 +239,7 @@ bool writePdf(const QString &fileName, const QList<ExportTile> &tiles, bool page
         QPdfWriter writer(&file);
         writer.setTitle(uiText("CanvasFabric 板书"));
         writer.setCreator(QStringLiteral("CanvasFabric"));
-        writer.setResolution(300);
+        writer.setResolution(PdfResolution);
         const auto layout = [&writer](const Sheet &sheet) {
             return writer.setPageLayout(QPageLayout(QPageSize(QPageSize::A4), sheet.orientation,
                 QMarginsF(MarginMm, MarginMm, MarginMm, MarginMm), QPageLayout::Millimeter));
@@ -169,7 +249,9 @@ bool writePdf(const QString &fileName, const QList<ExportTile> &tiles, bool page
         if (layout(sheet)) {
             QPainter painter(&writer);
             if (painter.isActive()) {
-                drawContent(painter, QRectF(0, 0, writer.width(), writer.height()), sheet, sheetTiles);
+                painter.setRenderHint(QPainter::LosslessImageRendering);
+                drawContent(painter, QRectF(0, 0, writer.width(), writer.height()), sheet, sheetTiles,
+                            !vectorInk && densePdfSheet(sheetTiles));
                 bool complete = true;
                 for (qsizetype index = 1; paged && index < tiles.size(); ++index) {
                     sheetTiles = {tiles.at(index)};
@@ -178,7 +260,8 @@ bool writePdf(const QString &fileName, const QList<ExportTile> &tiles, bool page
                         complete = false;
                         break;
                     }
-                    drawContent(painter, QRectF(0, 0, writer.width(), writer.height()), sheet, sheetTiles);
+                    drawContent(painter, QRectF(0, 0, writer.width(), writer.height()), sheet, sheetTiles,
+                                !vectorInk && densePdfSheet(sheetTiles));
                 }
                 painted = painter.end() && complete;
             }
@@ -339,6 +422,10 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     step->addWidget(previewPage, 1);
     step->addWidget(next);
     options->addWidget(navigation);
+    auto *vectorInk = new QCheckBox(uiText("保留矢量笔迹"), optionsCard);
+    vectorInk->setObjectName(QStringLiteral("pdfExportVectorInk"));
+    vectorInk->setToolTip(uiText("适合大幅放大查看。笔迹较多时，文件可能更大，打开可能更慢。"));
+    options->addWidget(vectorInk);
     range->setVisible(!desktop);
     background->setVisible(desktop);
     retry->setVisible(desktop);
@@ -459,7 +546,8 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
         QString error;
         const auto selectedMode = mode();
         const bool saved = selectedMode == ExportMode::Paged || selectedMode == ExportMode::Range
-            ? savePagedPdf(path, output, error) : saveSinglePdf(path, output, error);
+            ? savePagedPdf(path, output, error, vectorInk->isChecked())
+            : saveSinglePdf(path, output, error, vectorInk->isChecked());
         if (saved)
             dialog.accept();
         else
@@ -469,14 +557,14 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     dialog.exec();
 }
 
-bool saveSinglePdf(const QString &fileName, const QList<ExportTile> &tiles, QString &error)
+bool saveSinglePdf(const QString &fileName, const QList<ExportTile> &tiles, QString &error, bool vectorInk)
 {
-    return writePdf(fileName, tiles, false, error);
+    return writePdf(fileName, tiles, false, error, vectorInk);
 }
 
-bool savePagedPdf(const QString &fileName, const QList<ExportTile> &tiles, QString &error)
+bool savePagedPdf(const QString &fileName, const QList<ExportTile> &tiles, QString &error, bool vectorInk)
 {
-    return writePdf(fileName, tiles, true, error);
+    return writePdf(fileName, tiles, true, error, vectorInk);
 }
 
 bool savePng(const QString &fileName, const ExportTile &tile, QString &error)
@@ -493,7 +581,7 @@ bool savePng(const QString &fileName, const ExportTile &tile, QString &error)
     image.fill(Qt::transparent);
     QPainter painter(&image);
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-    drawTile(painter, tile, QRectF(QPointF(), size));
+    drawTile(painter, tile, crop, QRectF(QPointF(), size), false);
     painter.end();
     QSaveFile file(fileName);
     if (!file.open(QIODevice::WriteOnly) || !image.save(&file, "PNG") || !file.commit()) {

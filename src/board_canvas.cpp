@@ -45,6 +45,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <utility>
 
@@ -1146,7 +1147,8 @@ bool BoardCanvas::eraseLayerMatches(const Gesture &gesture) const
 }
 
 static void paintInkLayer(QImage &layer, const QTransform &view, const QList<BoardObject> &objects,
-                          const QRegion &dirty, BoardGeometryCache &geometry, QUuid hidden = {})
+                          const QRegion &dirty, BoardGeometryCache &geometry, QUuid hidden = {},
+                          const QList<QRectF> *bounds = nullptr)
 {
     if (layer.isNull() || dirty.isEmpty())
         return;
@@ -1157,12 +1159,34 @@ static void paintInkLayer(QImage &layer, const QTransform &view, const QList<Boa
     painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setTransform(view);
-    for (const auto &object : objects) {
+    for (qsizetype i = 0; i < objects.size(); ++i) {
+        const auto &object = objects.at(i);
         if (object.id == hidden)
             continue;
-        const auto bounds = view.mapRect(geometry.bounds(object)).adjusted(-2, -2, 2, 2).toAlignedRect();
-        if (dirty.intersects(bounds))
+        const auto modelBounds = bounds ? bounds->at(i) : geometry.bounds(object);
+        const auto pixels = view.mapRect(modelBounds).adjusted(-2, -2, 2, 2).toAlignedRect();
+        if (dirty.intersects(pixels))
             paintObject(painter, object, &geometry);
+    }
+}
+
+static void shiftInkPixels(QImage &layer, QRect overlap, QPoint delta)
+{
+    auto *pixels = layer.bits();
+    const auto stride = layer.bytesPerLine();
+    const auto width = qsizetype(overlap.width()) * sizeof(QRgb);
+    const auto copyRow = [&](int y) {
+        auto *target = pixels + y * stride + qsizetype(overlap.left()) * sizeof(QRgb);
+        const auto *source = pixels + (y - delta.y()) * stride
+            + qsizetype(overlap.left() - delta.x()) * sizeof(QRgb);
+        std::memmove(target, source, width);
+    };
+    if (delta.y() > 0) {
+        for (int y = overlap.bottom(); y >= overlap.top(); --y)
+            copyRow(y);
+    } else {
+        for (int y = overlap.top(); y <= overlap.bottom(); ++y)
+            copyRow(y);
     }
 }
 
@@ -1172,17 +1196,12 @@ void BoardCanvas::rebuildInkLayer()
     const qreal ratio = devicePixelRatioF();
     const QSize pixels(qCeil(width() * ratio), qCeil(height() * ratio));
     const auto view = transform();
-    const auto previous = std::move(inkLayer_);
     const auto delta = QPointF(view.dx() - inkLayerView_.dx(), view.dy() - inkLayerView_.dy());
     const auto pixelDelta = (delta * ratio).toPoint();
-    inkLayer_ = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
-    if (inkLayer_.isNull())
-        return;
-    inkLayer_.setDevicePixelRatio(ratio);
-    inkLayer_.fill(Qt::transparent);
     QRegion dirty(rect());
-    // Reuse the overlap on a same-scale pan, with the clip rounded inward to whole widget coordinates.
-    if (!previous.isNull() && previous.size() == pixels && previous.devicePixelRatio() == ratio
+    bool reused = false;
+    // Keep the backing buffer and repaint only strips exposed by an integer device-pixel shift.
+    if (!inkLayer_.isNull() && inkLayer_.size() == pixels && inkLayer_.devicePixelRatio() == ratio
         && inkLayerPage_ == page().id && view.m11() == inkLayerView_.m11()
         && QLineF(delta * ratio, QPointF(pixelDelta)).length() < 1e-6) {
         const auto shift = QPointF(pixelDelta) / ratio;
@@ -1190,17 +1209,32 @@ void BoardCanvas::rebuildInkLayer()
         const QPoint topLeft(qCeil(shared.left()), qCeil(shared.top()));
         const QRect overlap(topLeft, QSize(qFloor(shared.right()) - topLeft.x(), qFloor(shared.bottom()) - topLeft.y()));
         if (!overlap.isEmpty()) {
-            QPainter painter(&inkLayer_);
-            painter.setCompositionMode(QPainter::CompositionMode_Source);
-            painter.setClipRect(overlap);
-            painter.drawImage(shift, previous);
+            const QRect deviceRect(QPoint{}, pixels);
+            shiftInkPixels(inkLayer_, deviceRect.intersected(deviceRect.translated(pixelDelta)), pixelDelta);
             dirty -= overlap;
+            reused = true;
         }
+    }
+    if (!reused) {
+        inkLayer_ = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+        if (inkLayer_.isNull())
+            return;
+        inkLayer_.setDevicePixelRatio(ratio);
+        inkLayer_.fill(Qt::transparent);
     }
     inkLayerView_ = view;
     inkLayerPage_ = page().id;
-    paintInkLayer(inkLayer_, inkLayerView_, page().objects, dirty, inkGeometry_,
-                  textEdit_ ? textEdit_->object.id : QUuid{});
+    const auto &objects = page().objects;
+    if (committedInkBoundsRevision_ != revision() || committedInkBoundsPage_ != inkLayerPage_) {
+        committedInkBounds_.clear();
+        committedInkBounds_.reserve(objects.size());
+        for (const auto &object : objects)
+            committedInkBounds_.append(inkGeometry_.bounds(object));
+        committedInkBoundsRevision_ = revision();
+        committedInkBoundsPage_ = inkLayerPage_;
+    }
+    paintInkLayer(inkLayer_, inkLayerView_, objects, dirty, inkGeometry_,
+                  textEdit_ ? textEdit_->object.id : QUuid{}, &committedInkBounds_);
 }
 
 BoardCanvas::MovePreviewKey BoardCanvas::movePreviewKey() const
@@ -1667,9 +1701,7 @@ void BoardCanvas::wheelEvent(QWheelEvent *event)
         const qreal delta = pixels.isNull() ? steps.y() / 120.0 : pixels.y() / 70.0;
         zoomAt(event->position(), std::pow(1.16, delta));
     } else {
-        fitted_ = false;
-        pan_ += pixels.isNull() ? QPointF(steps) / 2.5 : QPointF(pixels);
-        announce();
+        panBy(pixels.isNull() ? QPointF(steps) / 2.5 : QPointF(pixels));
     }
     event->accept();
 }
@@ -2939,23 +2971,39 @@ void BoardCanvas::announce(const QRegion &dirty)
 void BoardCanvas::zoomAt(QPointF local, qreal factor)
 {
     const auto point = modelPosition(local);
+    const int previousPercent = qRound(zoomPercent());
     zoom_ = std::clamp(zoom_ * factor, 0.05, 10.0);
     fitted_ = false;
     pan_ += local - transform().map(point);
     if (gesture_.source == Source::None && !inkLayer_.isNull())
         zoomPreviewTimer_.start();
-    announce();
+    if (qRound(zoomPercent()) != previousPercent)
+        announce();
+    else
+        updateView();
+}
+
+void BoardCanvas::updateView()
+{
+    placeSelectionBar();
+    positionTextEditor();
+    update();
+}
+
+void BoardCanvas::panBy(QPointF delta)
+{
+    if (delta.isNull())
+        return;
+    fitted_ = false;
+    pan_ += delta;
+    updateView();
 }
 
 void BoardCanvas::panWithMouse(QPointF local)
 {
     const auto delta = local - *mousePan_;
-    if (delta.isNull())
-        return;
     mousePan_ = local;
-    fitted_ = false;
-    pan_ += delta;
-    announce();
+    panBy(delta);
 }
 
 QTransform BoardCanvas::transform() const

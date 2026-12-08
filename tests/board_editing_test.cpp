@@ -162,6 +162,13 @@ public:
         canvas.setDocument(initial);
         canvas.show();
         const auto before = canvas.grab().toImage();
+        canvas.panBy({57, 23});
+        canvas.grab();
+        canvas.panBy({-19, -51});
+        canvas.grab();
+        canvas.panBy({-38, 28});
+        if (canvas.grab().toImage() != before)
+            return false;
         QTest::mousePress(&canvas, Qt::MiddleButton, {}, QPoint(300, 160));
         QTest::mouseRelease(&canvas, Qt::MiddleButton, {}, QPoint(361, 201));
         const auto panned = canvas.grab().toImage();
@@ -958,6 +965,60 @@ public:
         const auto roundTrip = openBoard(savedPath, error);
         return inkIsVisible && ringWasVisible && noCursorTrail && roundTrip
             && roundTrip->pages.first().background.alpha() == 0 && roundTrip->pages.first().objects.size() == 2;
+    }
+
+    static bool densePdfKeepsSourceImagesAndSupportsVectorInk()
+    {
+        QTemporaryDir files;
+        if (!files.isValid())
+            return false;
+        BoardPage sparse;
+        sparse.size = QSizeF(600, 400);
+        sparse.background = QColor(223, 245, 235);
+        BoardPage dense;
+        dense.size = QSizeF(400, 600);
+        dense.background = QColor(251, 235, 211);
+        // Many small vector dots need little screen space but exceed the vector operation budget.
+        for (int i = 0; i < 3800; ++i) {
+            BoardObject dot;
+            dot.points.append({QPointF(15 + i % 100, 15 + i / 100), 0.4});
+            dense.objects.append(std::move(dot));
+        }
+        const auto sparsePath = files.filePath(QStringLiteral("vector.pdf"));
+        const auto vectorPath = files.filePath(QStringLiteral("dense-vector.pdf"));
+        const auto densePath = files.filePath(QStringLiteral("dense.pdf"));
+        QString error;
+        if (!saveSinglePdf(sparsePath, {{sparse}}, error)
+            || !saveSinglePdf(vectorPath, {{dense}}, error, true))
+            return false;
+        BoardObject picture;
+        picture.kind = ObjectKind::Image;
+        picture.points = {{QPointF(290, 300), {}}, {QPointF(350, 360), {}}};
+        picture.image = QImage(23, 17, QImage::Format_RGB32);
+        picture.image.fill(Qt::blue);
+        dense.objects.append(std::move(picture));
+        if (!savePagedPdf(densePath, {{sparse}, {dense}}, error))
+            return false;
+        QFile sparseFile(sparsePath);
+        QFile vectorFile(vectorPath);
+        QFile denseFile(densePath);
+        if (!sparseFile.open(QIODevice::ReadOnly) || !vectorFile.open(QIODevice::ReadOnly) || !denseFile.open(QIODevice::ReadOnly)
+            || sparseFile.readAll().contains("/Subtype /Image") || vectorFile.readAll().contains("/Subtype /Image"))
+            return false;
+        const auto data = denseFile.readAll();
+        if (!data.contains("/Subtype /Image") || data.contains("/DCTDecode") || !data.contains("/Width 23"))
+            return false;
+        return std::async(std::launch::async, [&] {
+            const auto first = readPdfPage(densePath, 0, PdfRenderQuality::Preview);
+            const auto second = readPdfPage(densePath, 1, PdfRenderQuality::Preview);
+            if (first.pageCount != 2 || second.pageCount != 2 || first.image.isNull() || second.image.isNull()
+                || first.image.width() <= first.image.height() || second.image.width() >= second.image.height())
+                return false;
+            const auto rendered = second.image.pixelColor(second.image.rect().center());
+            return std::abs(rendered.red() - dense.background.red()) <= 5
+                && std::abs(rendered.green() - dense.background.green()) <= 5
+                && std::abs(rendered.blue() - dense.background.blue()) <= 5;
+        }).get();
     }
 
     static bool insertsSelectedPdfPage(PenInput &pen)
@@ -1934,6 +1995,7 @@ int main(int argc, char **argv)
     const bool recoveryPassed = BoardEditingTest::projectRecoveryKeepsLatestTen(pen);
     const bool annotationBackupPassed = BoardEditingTest::opensAnnotationBackupForWhiteboardEditing(pen);
     const bool pdfImportPassed = BoardEditingTest::insertsSelectedPdfPage(pen);
+    const bool densePdfPassed = BoardEditingTest::densePdfKeepsSourceImagesAndSupportsVectorInk();
     const bool pdfBatchPassed = BoardEditingTest::boardPagesAndPdfBatchesRoundTrip(pen);
     const bool boardInputPassed = BoardEditingTest::whiteboardSwitchesToCursorOnMouseInPenMode(pen);
     if (!lassoPassed)
@@ -1996,6 +2058,8 @@ int main(int argc, char **argv)
         qCritical("A transparent annotation backup lost pen contrast or left the eraser cursor on the whiteboard.");
     if (!pdfImportPassed)
         qCritical("The Windows PDF renderer did not import and persist the selected page.");
+    if (!densePdfPassed)
+        qCritical("Dense PDF export lost vector control, source-image fidelity, or the original sheet layout.");
     if (!pdfBatchPassed)
         qCritical("Batch PDF import, board page actions, or paged PDF export failed.");
     if (!boardInputPassed)
@@ -2005,5 +2069,5 @@ int main(int argc, char **argv)
         && laserFadePassed && laserSideErasePassed && selectionPointerPassed && penCursorColorPassed && handCursorPassed
         && highlighterPassed && mousePanPassed && localLassoPassed && viewRenderPassed
         && textPassed && textBoxPassed && imagePassed && clipboardPassed && imageLassoPassed && boardInputPassed
-        && recoveryPassed && annotationBackupPassed && pdfImportPassed && pdfBatchPassed ? 0 : 1;
+        && recoveryPassed && annotationBackupPassed && pdfImportPassed && densePdfPassed && pdfBatchPassed ? 0 : 1;
 }
