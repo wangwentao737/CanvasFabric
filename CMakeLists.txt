@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CanvasFabric VERSION 0.3.4 LANGUAGES CXX)
+project(CanvasFabric VERSION 0.3.5 LANGUAGES CXX)
 
 set(CMAKE_INSTALL_BINDIR "." CACHE PATH "Portable application directory")
 include(GNUInstallDirs)

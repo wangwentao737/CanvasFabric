@@ -19,6 +19,7 @@
 #include <QPainter>
 #include <QPdfWriter>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QSignalSpy>
 #include <QToolButton>
@@ -981,12 +982,13 @@ public:
         // Many small vector dots need little screen space but exceed the vector operation budget.
         for (int i = 0; i < 3800; ++i) {
             BoardObject dot;
-            dot.points.append({QPointF(15 + i % 100, 15 + i / 100), 0.4});
+            dot.points.append({QPointF(15 + 3 * (i % 100), 15 + 4 * (i / 100)), 0.4});
             dense.objects.append(std::move(dot));
         }
         const auto sparsePath = files.filePath(QStringLiteral("vector.pdf"));
         const auto vectorPath = files.filePath(QStringLiteral("dense-vector.pdf"));
         const auto densePath = files.filePath(QStringLiteral("dense.pdf"));
+        const auto highDpiPath = files.filePath(QStringLiteral("dense-1200.pdf"));
         QString error;
         if (!saveSinglePdf(sparsePath, {{sparse}}, error)
             || !saveSinglePdf(vectorPath, {{dense}}, error, true))
@@ -997,17 +999,38 @@ public:
         picture.image = QImage(23, 17, QImage::Format_RGB32);
         picture.image.fill(Qt::blue);
         dense.objects.append(std::move(picture));
-        if (!savePagedPdf(densePath, {{sparse}, {dense}}, error))
+        if (!savePagedPdf(densePath, {{sparse}, {dense}}, error)
+            || !savePagedPdf(highDpiPath, {{sparse}, {dense}}, error, false, 1200))
             return false;
         QFile sparseFile(sparsePath);
         QFile vectorFile(vectorPath);
         QFile denseFile(densePath);
-        if (!sparseFile.open(QIODevice::ReadOnly) || !vectorFile.open(QIODevice::ReadOnly) || !denseFile.open(QIODevice::ReadOnly)
+        QFile highDpiFile(highDpiPath);
+        if (!sparseFile.open(QIODevice::ReadOnly) || !vectorFile.open(QIODevice::ReadOnly)
+            || !denseFile.open(QIODevice::ReadOnly) || !highDpiFile.open(QIODevice::ReadOnly)
             || sparseFile.readAll().contains("/Subtype /Image") || vectorFile.readAll().contains("/Subtype /Image"))
             return false;
         const auto data = denseFile.readAll();
         if (!data.contains("/Subtype /Image") || data.contains("/DCTDecode") || !data.contains("/Width 23"))
             return false;
+        const auto maxImageWidth = [](const QByteArray &pdf) {
+            const QRegularExpression width(QStringLiteral("/Width (\\d+)"));
+            const auto source = QString::fromLatin1(pdf);
+            auto matches = width.globalMatch(source);
+            int largest = 0;
+            while (matches.hasNext())
+                largest = std::max(largest, matches.next().captured(1).toInt());
+            return largest;
+        };
+        const auto highData = highDpiFile.readAll();
+        const auto defaultWidth = maxImageWidth(data);
+        const auto highWidth = maxImageWidth(highData);
+        if (defaultWidth == 0 || std::abs(highWidth - 2 * defaultWidth) > std::max(2, defaultWidth / 300)
+            || highData.count("/Subtype /Image") <= data.count("/Subtype /Image")) {
+            qWarning() << "Dense image width and count" << defaultWidth << highWidth
+                       << data.count("/Subtype /Image") << highData.count("/Subtype /Image");
+            return false;
+        }
         return std::async(std::launch::async, [&] {
             const auto first = readPdfPage(densePath, 0, PdfRenderQuality::Preview);
             const auto second = readPdfPage(densePath, 1, PdfRenderQuality::Preview);
