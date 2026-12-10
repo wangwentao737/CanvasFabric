@@ -21,6 +21,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QFutureWatcher>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -33,6 +34,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QProgressBar>
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -49,10 +51,12 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QToolTip>
+#include <QTouchEvent>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWidgetAction>
 #include <QWindow>
+#include <QtConcurrentRun>
 
 #include <windows.h>
 #include <dwmapi.h>
@@ -69,6 +73,7 @@ namespace {
 constexpr int RestoreCursorHotkey = 11;
 constexpr int CopyAnnotationHotkey = 12;
 constexpr int PasteAnnotationHotkey = 13;
+constexpr int DeleteAnnotationHotkey = 14;
 constexpr int ToolMenuRadius = 16;
 constexpr int MenuGap = 8;
 constexpr int ShelfBottomInset = 18;
@@ -1536,6 +1541,33 @@ struct CanvasProject {
     ProjectRecovery recovery;
 };
 
+class ProjectSaveProgress final : public QDialog {
+public:
+    explicit ProjectSaveProgress(QWidget *parent) : QDialog(parent)
+    {
+        setWindowTitle(uiText("保存工程"));
+        setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+        setWindowFlag(Qt::WindowCloseButtonHint, false);
+        styleCanvasDialog(*this);
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(20, 16, 20, 18);
+        layout->addWidget(new QLabel(uiText("正在保存工程…"), this));
+        auto *progress = new QProgressBar(this);
+        progress->setRange(0, 0);
+        progress->setTextVisible(false);
+        progress->setMinimumWidth(260);
+        layout->addWidget(progress);
+    }
+
+protected:
+    void reject() override {}
+};
+
+struct ProjectSaveResult {
+    QString error;
+    ProjectRecovery recovery;
+};
+
 class CanvasFabricWindow final : public QWidget {
 public:
     explicit CanvasFabricWindow(PenInput &input)
@@ -1575,6 +1607,8 @@ public:
         setWindowTitle(uiText("织墨白板[*]"));
         board_ = new BoardCanvas(input_, this);
         board_->trackPenPosition = [this](const PenSample &sample) {
+            if (sample.phase == PenPhase::Down)
+                dismissBoardPagesAt(board_->mapToGlobal(sample.local.toPoint()));
             desktopPenSwitch_.penPosition(sample);
         };
         BoardDocument initial;
@@ -1684,11 +1718,13 @@ public:
         pagePanel_->hide();
         pagePanel_->closePanel = [this] { pageNumber_->setChecked(false); };
         connect(pageNumber_, &QToolButton::toggled, this, [this](bool opened) {
+            const auto *focus = QApplication::focusWidget();
+            const bool returnFocus = focus && (focus == pageNumber_ || pagePanel_->isAncestorOf(focus));
             if (opened)
                 pagePanel_->synchronize();
             pagePanel_->setVisible(opened);
             positionBoardControls();
-            if (!opened)
+            if (!opened && returnFocus)
                 board_->setFocus();
         });
         connect(append, &QToolButton::clicked, this, [this] { board_->appendPage(); });
@@ -1702,7 +1738,7 @@ public:
         board_->changed = [this] { updateControls(); };
         recoveryTimer_.setInterval(15'000);
         connect(&recoveryTimer_, &QTimer::timeout, this, [this] {
-            if (automaticRecovery_)
+            if (automaticRecovery_ && !savingProject_)
                 for (auto &[surface, project] : projects_)
                     project.recovery.synchronize(*surface);
         });
@@ -1710,10 +1746,12 @@ public:
         refreshScreens();
         applyBrush();
         updateControls();
+        qApp->installEventFilter(this);
     }
 
     ~CanvasFabricWindow() override
     {
+        qApp->removeEventFilter(this);
         releaseDesktop();
         board_->changed = {};
         board_->penToolbar = {};
@@ -1726,12 +1764,37 @@ public:
         positionBoardControls();
         boardShelf_.frame->show();
         board_->connectNativeInput(true);
+        activateWindow();
         board_->setFocus();
         if (desktopPenSwitch_.start(reinterpret_cast<HWND>(boardShelf_.frame->winId()), DesktopPenSwitch::Scene::Whiteboard))
             desktopPenSwitch_.setOverlay(reinterpret_cast<HWND>(board_->winId()), true);
     }
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (onDesktop_ || !isVisible() || QApplication::activeModalWidget())
+            return false;
+        const auto *widget = qobject_cast<QWidget *>(watched);
+        if (!widget)
+            return false;
+
+        if (pagePanel_->isVisible()) {
+            if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick)
+                dismissBoardPagesAt(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
+            else if (event->type() == QEvent::TouchBegin) {
+                const auto &points = static_cast<QTouchEvent *>(event)->points();
+                if (!points.isEmpty())
+                    dismissBoardPagesAt(points.first().globalPosition().toPoint());
+            }
+        }
+        if ((event->type() != QEvent::ShortcutOverride && event->type() != QEvent::KeyPress)
+            || (widget->window() != this && widget->window() != boardShelf_.frame)
+            || QApplication::activePopupWidget())
+            return false;
+        return board_->handleObjectShortcut(*static_cast<QKeyEvent *>(event));
+    }
+
     void resizeEvent(QResizeEvent *event) override
     {
         QWidget::resizeEvent(event);
@@ -1743,6 +1806,10 @@ protected:
 
     void closeEvent(QCloseEvent *event) override
     {
+        if (savingProject_) {
+            event->ignore();
+            return;
+        }
         for (auto &[surface, project] : projects_) {
             if (!discardOrSave(*surface, project)) {
                 event->ignore();
@@ -1763,6 +1830,14 @@ protected:
     }
 
 private:
+    void dismissBoardPagesAt(QPoint globalPosition)
+    {
+        if (pagePanel_ && pagePanel_->isVisible()
+            && !pagePanel_->rect().contains(pagePanel_->mapFromGlobal(globalPosition))
+            && !pageNumber_->rect().contains(pageNumber_->mapFromGlobal(globalPosition)))
+            pageNumber_->setChecked(false);
+    }
+
     QWidget *createColorPalette(QMenu &menu, const QString &title, const QString &objectName,
                                 std::span<const std::pair<QColor, QString>> colors,
                                 std::function<QColor()> selected, std::function<void(const QColor &)> choose)
@@ -2057,6 +2132,16 @@ private:
         files->addAction(shelfIcon(ShelfSymbol::Folder), uiText("打开工程…"), this, [this] { openProject(); });
         files->addAction(shelfIcon(ShelfSymbol::Save), uiText("保存工程"), this, [this] { saveProject(); });
         files->addAction(shelfIcon(ShelfSymbol::SaveAs), uiText("工程另存为…"), this, [this] { saveProject(true); });
+        if (desktop) {
+            auto *transfer = files->addAction(shelfIcon(ShelfSymbol::Board), uiText("将全部批注移到白板"), this, [this] {
+                QTimer::singleShot(0, this, [this] { moveAnnotationsToWhiteboard(); });
+            });
+            connect(files, &QMenu::aboutToShow, transfer, [this, transfer] {
+                transfer->setEnabled(std::any_of(desktopCanvases_.cbegin(), desktopCanvases_.cend(), [](const auto &entry) {
+                    return !entry.second->page().objects.isEmpty();
+                }));
+            });
+        }
         files->addSeparator();
         addMenuSection(*files, uiText("导出"));
         files->addAction(shelfIcon(ShelfSymbol::Screenshot), uiText("截图保存 PNG…"), this, [this] {
@@ -2129,6 +2214,8 @@ private:
 
     void forwardShelfPen(FloatingShelf &shelf, BoardCanvas *surface, const PenSample &sample)
     {
+        if (surface == board_ && sample.phase == PenPhase::Down)
+            dismissBoardPagesAt(mapToGlobal(localPenPosition(*this, sample.screenPixels).toPoint()));
         if (!sample.historical)
             shelf.setNativePenPresence(sample.phase != PenPhase::Cancel);
         desktopPenSwitch_.penOnToolbar(reinterpret_cast<HWND>(shelf.winId()), sample);
@@ -2143,6 +2230,7 @@ private:
 
     void updateControls()
     {
+        updateAnnotationDeleteHotkey();
         auto &shelf = onDesktop_ ? desktopShelf_ : boardShelf_;
         shelf.undo->setEnabled(canvas().canUndo());
         shelf.redo->setEnabled(canvas().canRedo());
@@ -2676,6 +2764,7 @@ private:
     {
         auto *surface = onDesktop_ ? desktop_ : nullptr;
         if (surface && annotationDialogDepth_++ == 0) {
+            updateAnnotationDeleteHotkey();
             desktopPenSwitch_.stop();
             surface->setDesktopCapture(false);
         }
@@ -2705,6 +2794,9 @@ private:
 
     bool saveProject(BoardCanvas &surface, CanvasProject &project, bool rename)
     {
+        if (savingProject_)
+            return false;
+        const QScopedValueRollback saving(savingProject_, true);
         const auto pause = pauseAnnotationForDialog();
         surface.finishTextEdit();
         auto path = project.path;
@@ -2724,13 +2816,25 @@ private:
             QMessageBox::warning(activeWindow(), uiText("保存失败"), uiText("请为正式工程选择其他文件名。"));
             return false;
         }
-        QString error;
-        if (!saveBoard(path, surface.document(), error)) {
-            QMessageBox::warning(activeWindow(), uiText("保存失败"), error);
+        ProjectSaveProgress progress(activeWindow());
+        QFutureWatcher<ProjectSaveResult> job;
+        connect(&job, &QFutureWatcher<ProjectSaveResult>::finished, &progress, &QDialog::accept);
+        auto write = QtConcurrent::run([path, document = surface.document(), recovery = project.recovery]() mutable {
+            QString error;
+            if (saveBoard(path, document, error))
+                recovery.remove();
+            return ProjectSaveResult{std::move(error), std::move(recovery)};
+        });
+        job.setFuture(write);
+        if (!write.isFinished())
+            progress.exec();
+        auto result = job.result();
+        if (!result.error.isEmpty()) {
+            QMessageBox::warning(activeWindow(), uiText("保存失败"), result.error);
             return false;
         }
         project.path = path;
-        project.recovery.remove();
+        project.recovery = std::move(result.recovery);
         surface.markSaved();
         return true;
     }
@@ -2826,6 +2930,24 @@ private:
     {
         if (canvas().pasteSelection(target) && onDesktop_)
             chooseTool(selectionTool_);
+    }
+
+    void moveAnnotationsToWhiteboard()
+    {
+        if (!onDesktop_ || !desktop_)
+            return;
+        QList<BoardCanvas *> sources{desktop_};
+        for (const auto &entry : desktopCanvases_) {
+            if (entry.second.get() != desktop_)
+                sources.append(entry.second.get());
+        }
+        QString error;
+        if (board_->moveAnnotationsToBoard(sources, error)) {
+            showBoard();
+        } else if (!error.isEmpty()) {
+            const auto pause = pauseAnnotationForDialog();
+            QMessageBox::warning(activeWindow(), uiText("无法将批注移到白板"), error);
+        }
     }
 
     QScreen *selectedScreen() const
@@ -2968,6 +3090,7 @@ private:
                                                MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F9);
         }
         desktop_->setDesktopCapture(capture);
+        updateAnnotationDeleteHotkey();
         updateDesktopGeometry();
         if (desktopMode_ == InputMode::Hand || autoDesktopInput_) {
             const auto scene = desktopMode_ == InputMode::Pen && desktopTool_ != Tool::Text
@@ -2998,6 +3121,21 @@ private:
         }
     }
 
+    void updateAnnotationDeleteHotkey()
+    {
+        const bool needed = onDesktop_ && desktop_ && annotationDialogDepth_ == 0
+            && desktop_->capturesDesktopInput() && desktop_->hasSelection();
+        if (needed == annotationDeleteRegistered_)
+            return;
+        const auto handle = reinterpret_cast<HWND>(floating_->winId());
+        if (needed) {
+            annotationDeleteRegistered_ = RegisterHotKey(handle, DeleteAnnotationHotkey, MOD_NOREPEAT, VK_DELETE);
+        } else {
+            UnregisterHotKey(handle, DeleteAnnotationHotkey);
+            annotationDeleteRegistered_ = false;
+        }
+    }
+
     bool handleDesktopHotkey(WPARAM id)
     {
         if (!onDesktop_ || !desktop_)
@@ -3008,14 +3146,16 @@ private:
             chooseTool(Tool::Cursor);
             return true;
         }
-        if (id != CopyAnnotationHotkey && id != PasteAnnotationHotkey)
+        if (id != CopyAnnotationHotkey && id != PasteAnnotationHotkey && id != DeleteAnnotationHotkey)
             return false;
         if (QApplication::activeModalWidget() || QApplication::activePopupWidget())
             return true;
         if (id == CopyAnnotationHotkey)
             desktop_->saveSelection();
-        else
+        else if (id == PasteAnnotationHotkey)
             pasteIntoCanvas(desktop_->rect().center());
+        else if (desktop_->capturesDesktopInput())
+            desktop_->deleteSelection();
         return true;
     }
 
@@ -3074,6 +3214,7 @@ private:
     void screenshot()
     {
         canvas().finishTextEdit();
+        const auto pause = pauseAnnotationForDialog();
         ExportTile tile{canvas().page(), {}, Qt::white, onDesktop_};
         if (onDesktop_) {
             tile.screen = captureScreen();
@@ -3091,6 +3232,7 @@ private:
     void exportPdf()
     {
         canvas().finishTextEdit();
+        const auto pause = pauseAnnotationForDialog();
         QList<ExportTile> tiles;
         for (const auto &page : canvas().document().pages)
             tiles.append({page, {}, Qt::white, onDesktop_});
@@ -3130,7 +3272,9 @@ private:
     bool autoBoardInput_ = true;
     bool autoDesktopInput_ = true;
     bool automaticRecovery_ = true;
+    bool savingProject_ = false;
     bool escapeRegistered_ = false;
+    bool annotationDeleteRegistered_ = false;
     int annotationDialogDepth_ = 0;
     int brushWidth_ = 7;
     int highlighterWidth_ = 22;

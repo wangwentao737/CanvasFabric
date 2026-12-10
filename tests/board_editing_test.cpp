@@ -725,6 +725,46 @@ public:
         return copy.id != picture && copy.kind == ObjectKind::Image && copy.imageRotation == rotated.imageRotation;
     }
 
+    static bool projectSaveKeepsLargeImagesInOrder()
+    {
+        QTemporaryDir folder;
+        if (!folder.isValid())
+            return false;
+        BoardDocument document;
+        document.pages.append(BoardPage{});
+        const QList<QColor> colors{{129, 41, 66, 182}, {12, 180, 95, 210}, {76, 46, 213, 142}, {115, 95, 22, 235}};
+        for (int i = 0; i < colors.size(); ++i) {
+            BoardObject object;
+            object.kind = ObjectKind::Image;
+            object.image = QImage(800, 700, QImage::Format_ARGB32);
+            object.image.fill(colors.at(i));
+            object.points = {{{70, 60}, {}}, {{430, 375}, {}}};
+            document.pages[i / 2].objects.append(std::move(object));
+        }
+        QString error;
+        const auto path = folder.filePath(QStringLiteral("parallel-images.canvasfabric"));
+        if (!saveBoard(path, document, error))
+            return false;
+        auto reopened = openBoard(path, error);
+        if (!reopened || reopened->pages.size() != 2)
+            return false;
+        for (int page = 0; page < 2; ++page) {
+            const auto &objects = reopened->pages.at(page).objects;
+            if (objects.size() != 2)
+                return false;
+            for (int i = 0; i < objects.size(); ++i) {
+                if (objects.at(i).id != document.pages.at(page).objects.at(i).id
+                    || objects.at(i).image.pixelColor(0, 0) != colors.at(page * 2 + i))
+                    return false;
+            }
+        }
+        reopened->pages.last().objects.first().image.setPixelColor(7, 5, Qt::magenta);
+        if (!saveBoard(path, *reopened, error))
+            return false;
+        const auto edited = openBoard(path, error);
+        return edited && edited->pages.last().objects.first().image.pixelColor(7, 5) == Qt::magenta;
+    }
+
     static bool clipboardContentPastesAsEditableObjects(PenInput &pen)
     {
         BoardCanvas canvas(pen);
@@ -791,6 +831,58 @@ public:
 
         clipboard->clear();
         return !canvas.canPaste() && !canvas.pasteSelection() && canvas.page().objects.size() == 2;
+    }
+
+    static bool annotationTransferPreservesEditablePages(PenInput &pen)
+    {
+        BoardCanvas board(pen);
+        BoardCanvas first(pen, nullptr, true);
+        BoardCanvas second(pen, nullptr, true);
+        BoardCanvas empty(pen, nullptr, true);
+        const QColor background(225, 240, 233);
+        board.setBackground(background);
+        const auto originalPage = board.page().id;
+        BoardDocument annotations;
+        auto &page = annotations.pages.first();
+        page.size = QSizeF(1320, 760);
+        page.background = Qt::transparent;
+        BoardObject ink;
+        ink.points = {{{90, 60}, 0.25}, {{160, 87}, 0.75}};
+        BoardObject text;
+        text.kind = ObjectKind::Text;
+        text.points = {{{103, 115}, {}}};
+        text.text = QStringLiteral("Editable annotation");
+        text.textBold = true;
+        BoardObject image;
+        image.kind = ObjectKind::Image;
+        image.points = {{{50, 50}, {}}, {{100, 100}, {}}};
+        image.image = QImage(32, 32, QImage::Format_ARGB32);
+        image.image.fill(QColor(150, 20, 85, 163));
+        image.imageRotation = 45;
+        page.objects = {ink, text, image};
+        first.setDocument(annotations);
+        second.setDocument(annotations);
+
+        QString error;
+        if (!board.moveAnnotationsToBoard({&first, &empty, &second}, error) || board.pageIndex() != 1
+            || board.document().pages.size() != 3 || board.document().pages.first().id != originalPage
+            || !first.page().objects.isEmpty() || !second.page().objects.isEmpty() || empty.modified())
+            return false;
+        const auto &moved = board.page();
+        if (moved.id == page.id || moved.background != background || moved.size != page.size
+            || moved.objects.size() != 3 || moved.objects.at(0).id == ink.id
+            || moved.objects.at(0).id == board.document().pages.last().objects.at(0).id
+            || moved.objects.at(0).points.last().pressure != ink.points.last().pressure
+            || moved.objects.at(1).text != text.text || !moved.objects.at(1).textBold
+            || moved.objects.at(2).image != image.image || moved.objects.at(2).imageRotation != image.imageRotation)
+            return false;
+
+        first.undo();
+        second.undo();
+        board.undo();
+        return first.page().objects.size() == 3 && second.page().objects.size() == 3
+            && board.document().pages.size() == 1 && board.page().id == originalPage
+            && !board.moveAnnotationsToBoard({&empty}, error) && error.isEmpty();
     }
 
     static bool desktopLassoSelectsRotatedImages(PenInput &pen)
@@ -2013,7 +2105,9 @@ int main(int argc, char **argv)
     const bool textPassed = BoardEditingTest::textCanBeEnteredEditedAndExported(pen);
     const bool textBoxPassed = BoardEditingTest::textBoxDragAndFormatting(pen);
     const bool imagePassed = BoardEditingTest::insertedImagesRemainEditableAndExportable(pen);
+    const bool projectImagesPassed = BoardEditingTest::projectSaveKeepsLargeImagesInOrder();
     const bool clipboardPassed = BoardEditingTest::clipboardContentPastesAsEditableObjects(pen);
+    const bool annotationTransferPassed = BoardEditingTest::annotationTransferPreservesEditablePages(pen);
     const bool imageLassoPassed = BoardEditingTest::desktopLassoSelectsRotatedImages(pen);
     const bool recoveryPassed = BoardEditingTest::projectRecoveryKeepsLatestTen(pen);
     const bool annotationBackupPassed = BoardEditingTest::opensAnnotationBackupForWhiteboardEditing(pen);
@@ -2071,8 +2165,12 @@ int main(int argc, char **argv)
         qCritical("Dragged text boxes or editable text formatting failed.");
     if (!imagePassed)
         qCritical("Inserted images did not retain their editability, layer order, eraser protection or export.");
+    if (!projectImagesPassed)
+        qCritical("Saving a project changed a large image's pixels or position in the object list.");
     if (!clipboardPassed)
         qCritical("Pasting external clipboard content did not preserve editable text or transparent images.");
+    if (!annotationTransferPassed)
+        qCritical("Transferring annotations did not preserve the original pages, editable content or undo history.");
     if (!imageLassoPassed)
         qCritical("Annotation lasso did not select and move only the intersecting rotated image.");
     if (!recoveryPassed)
@@ -2091,6 +2189,7 @@ int main(int argc, char **argv)
         && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed && sideLassoPreviewPassed
         && laserFadePassed && laserSideErasePassed && selectionPointerPassed && penCursorColorPassed && handCursorPassed
         && highlighterPassed && mousePanPassed && localLassoPassed && viewRenderPassed
-        && textPassed && textBoxPassed && imagePassed && clipboardPassed && imageLassoPassed && boardInputPassed
+        && textPassed && textBoxPassed && imagePassed && projectImagesPassed && clipboardPassed && annotationTransferPassed
+        && imageLassoPassed && boardInputPassed
         && recoveryPassed && annotationBackupPassed && pdfImportPassed && densePdfPassed && pdfBatchPassed ? 0 : 1;
 }

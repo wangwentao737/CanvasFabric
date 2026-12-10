@@ -5,14 +5,18 @@
 #include <QBuffer>
 #include <QFile>
 #include <QFontMetricsF>
+#include <QFuture>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
 #include <QPainter>
 #include <QPainterPathStroker>
 #include <QSaveFile>
 #include <QTextLayout>
+#include <QThreadPool>
+#include <QtConcurrentRun>
 
 #include <algorithm>
 #include <cmath>
@@ -24,8 +28,19 @@ namespace {
 constexpr int FormatVersion = 1;
 constexpr int ImageFormatVersion = 2;
 constexpr qsizetype MaximumFileBytes = 64 * 1024 * 1024;
+constexpr qsizetype MaximumEncodedImageCacheBytes = 48 * 1024 * 1024;
+constexpr qint64 MinimumParallelImagePixels = 512 * 1024;
+constexpr int ParallelImageEncoders = 2;
 constexpr int MaximumHistory = 100;
 constexpr qreal MaximumCoordinate = 10'000'000;
+
+struct EncodedImage {
+    QString base64;
+    bool loaded = false;
+};
+
+QMutex encodedImagesMutex;
+QCache<qint64, EncodedImage> encodedImages(MaximumEncodedImageCacheBytes);
 
 QString kindName(ObjectKind kind)
 {
@@ -60,9 +75,26 @@ qint64 pixelCount(QSize size)
     return size.isEmpty() ? 0 : qint64(size.width()) * size.height();
 }
 
+EncodedImage cachedImage(qint64 key, bool reuseLoaded)
+{
+    const QMutexLocker lock(&encodedImagesMutex);
+    const auto *cached = encodedImages.object(key);
+    return cached && (reuseLoaded || !cached->loaded) ? *cached : EncodedImage{};
+}
+
+void cacheImage(qint64 key, const EncodedImage &image)
+{
+    const qsizetype bytes = image.base64.size() * qsizetype(sizeof(QChar));
+    if (bytes <= MaximumEncodedImageCacheBytes) {
+        const QMutexLocker lock(&encodedImagesMutex);
+        encodedImages.insert(key, new EncodedImage(image), bytes);
+    }
+}
+
 QImage readEmbeddedImage(const QJsonValue &value, qint64 &remainingPixels)
 {
-    auto decoded = QByteArray::fromBase64Encoding(value.toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    const auto encoded = value.toString();
+    auto decoded = QByteArray::fromBase64Encoding(encoded.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
     if (!decoded || decoded.decoded.isEmpty())
         return {};
     QBuffer stream(&decoded.decoded);
@@ -76,10 +108,78 @@ QImage readEmbeddedImage(const QJsonValue &value, qint64 &remainingPixels)
     if (image.size() != size)
         return {};
     remainingPixels -= count;
+    // Reuse a complete PNG only after the decoder has consumed it successfully.
+    if (stream.atEnd())
+        cacheImage(image.cacheKey(), {encoded, true});
     return image;
 }
 
-std::optional<QJsonArray> writeObjects(const QList<BoardObject> &objects, int &version)
+EncodedImage encodeImage(const QImage &image, bool reuseLoaded)
+{
+    const auto key = image.cacheKey();
+    if (auto cached = cachedImage(key, reuseLoaded); !cached.base64.isEmpty())
+        return cached;
+
+    QByteArray png;
+    QBuffer stream(&png);
+    if (!stream.open(QIODevice::WriteOnly) || !image.save(&stream, "PNG"))
+        return {};
+    EncodedImage encoded{QString::fromLatin1(png.toBase64())};
+    cacheImage(key, encoded);
+    return encoded;
+}
+
+class ProjectImageEncoder {
+public:
+    ProjectImageEncoder(const BoardDocument &document, bool reuseLoaded) : reuseLoaded_(reuseLoaded)
+    {
+        QSet<qint64> queued;
+        for (const auto &page : document.pages) {
+            for (const auto &object : page.objects) {
+                if (object.kind != ObjectKind::Image || pixelCount(object.image.size()) < MinimumParallelImagePixels)
+                    continue;
+                const auto key = object.image.cacheKey();
+                if (!queued.contains(key) && cachedImage(key, reuseLoaded_).base64.isEmpty()) {
+                    queued.insert(key);
+                    images_.append(object.image);
+                }
+            }
+        }
+        pool_.setMaxThreadCount(ParallelImageEncoders);
+        startJobs();
+    }
+
+    QString encode(const QImage &image)
+    {
+        auto job = jobs_.take(image.cacheKey());
+        auto encoded = job.isValid() ? job.takeResult() : encodeImage(image, reuseLoaded_);
+        reusedLoaded_ |= encoded.loaded;
+        startJobs();
+        return std::move(encoded.base64);
+    }
+
+    bool reusedLoaded() const { return reusedLoaded_; }
+
+private:
+    void startJobs()
+    {
+        // Limit both active encoders and completed results waiting for serialization.
+        while (jobs_.size() < ParallelImageEncoders && next_ < images_.size()) {
+            const auto &image = images_.at(next_++);
+            jobs_.insert(image.cacheKey(), QtConcurrent::run(&pool_, encodeImage, image, reuseLoaded_));
+        }
+    }
+
+    QThreadPool pool_;
+    QList<QImage> images_;
+    QHash<qint64, QFuture<EncodedImage>> jobs_;
+    qsizetype next_ = 0;
+    bool reuseLoaded_;
+    bool reusedLoaded_ = false;
+};
+
+std::optional<QJsonArray> writeObjects(const QList<BoardObject> &objects, int &version,
+                                      ProjectImageEncoder *images = nullptr)
 {
     QJsonArray output;
     for (const auto &object : objects) {
@@ -107,11 +207,10 @@ std::optional<QJsonArray> writeObjects(const QList<BoardObject> &objects, int &v
             node.insert(QStringLiteral("italic"), object.textItalic);
             node.insert(QStringLiteral("underline"), object.textUnderline);
         } else if (object.kind == ObjectKind::Image) {
-            QByteArray encoded;
-            QBuffer stream(&encoded);
-            if (!stream.open(QIODevice::WriteOnly) || !object.image.save(&stream, "PNG"))
+            const auto encoded = images ? images->encode(object.image) : encodeImage(object.image, false).base64;
+            if (encoded.isEmpty())
                 return std::nullopt;
-            node.insert(QStringLiteral("png"), QString::fromLatin1(encoded.toBase64()));
+            node.insert(QStringLiteral("png"), encoded);
             node.insert(QStringLiteral("rotation"), object.imageRotation);
             version = ImageFormatVersion;
         }
@@ -775,10 +874,13 @@ bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qre
     return changed;
 }
 
-static QByteArray boardFileContents(const BoardDocument &document, QString &error)
+struct SerializedBoard {
+    QByteArray contents;
+    bool reusedLoadedImages = false;
+};
+
+static SerializedBoard serializeBoard(const BoardDocument &document, QString &error, bool reuseLoaded)
 {
-    QJsonArray pages;
-    int version = FormatVersion;
     qint64 remainingPixels = MaximumBoardImagePixels;
     for (const auto &page : document.pages) {
         remainingPixels -= boardImagePixels(page.objects);
@@ -786,7 +888,13 @@ static QByteArray boardFileContents(const BoardDocument &document, QString &erro
             error = uiText("工程中的图片已达到容量上限。");
             return {};
         }
-        const auto objects = writeObjects(page.objects, version);
+    }
+
+    ProjectImageEncoder images(document, reuseLoaded);
+    QJsonArray pages;
+    int version = FormatVersion;
+    for (const auto &page : document.pages) {
+        const auto objects = writeObjects(page.objects, version, &images);
         if (!objects) {
             error = uiText("无法保存工程中的图片。");
             return {};
@@ -801,16 +909,26 @@ static QByteArray boardFileContents(const BoardDocument &document, QString &erro
             node.insert(QStringLiteral("name"), page.name);
         pages.append(node);
     }
-    const auto contents = QJsonDocument(QJsonObject{
+    return {QJsonDocument(QJsonObject{
         {QStringLiteral("format"), QStringLiteral("CanvasFabric")},
         {QStringLiteral("version"), version},
         {QStringLiteral("pages"), pages}
-    }).toJson(QJsonDocument::Compact);
-    if (contents.size() > MaximumFileBytes) {
+    }).toJson(QJsonDocument::Compact), images.reusedLoaded()};
+}
+
+static QByteArray boardFileContents(const BoardDocument &document, QString &error)
+{
+    auto serialized = serializeBoard(document, error, true);
+    if (serialized.contents.size() > MaximumFileBytes && serialized.reusedLoadedImages) {
+        // Older PNG encoders may have produced larger payloads for the same pixels.
+        serialized.contents.clear();
+        serialized = serializeBoard(document, error, false);
+    }
+    if (serialized.contents.size() > MaximumFileBytes) {
         error = uiText("工程超过 64 MiB。");
         return {};
     }
-    return contents;
+    return std::move(serialized.contents);
 }
 
 bool boardFitsStorage(const BoardDocument &document, QString &error)

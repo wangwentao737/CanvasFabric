@@ -83,6 +83,7 @@ public:
     void setPageIndex(int index);
     void appendPage();
     void insertPages(QList<BoardPage> pages);
+    bool moveAnnotationsToBoard(const QList<BoardCanvas *> &sources, QString &error);
     bool duplicatePage(QString &error);
     void movePage(int from, int to);
     void renamePage(const QUuid &id, QString name);
@@ -91,6 +92,7 @@ public:
     void undo();
     void redo();
     void resetView();
+    bool handleObjectShortcut(QKeyEvent &event);
     void saveSelection();
     bool canPaste() const;
     bool pasteSelection(std::optional<QPointF> target = {});
@@ -105,6 +107,7 @@ public:
     void updateDesktopInputStyle();
     void resizeDesktopPage(QSize size);
     void setDesktopCapture(bool enabled);
+    bool capturesDesktopInput() const { return desktopCapture_; }
     void finishTextEdit(bool apply = true);
 
 protected:

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(CanvasFabric VERSION 0.3.5 LANGUAGES CXX)
+project(CanvasFabric VERSION 0.3.6 LANGUAGES CXX)
 
 set(CMAKE_INSTALL_BINDIR "." CACHE PATH "Portable application directory")
 include(GNUInstallDirs)
@@ -53,7 +53,7 @@ qt_add_executable(CanvasFabric WIN32
     assets/canvasfabric.rc
 )
 qt_add_resources(CanvasFabric "application_icon" PREFIX "/" FILES assets/canvasfabric.ico)
-target_link_libraries(CanvasFabric PRIVATE canvasfabric_board user32 dwmapi hid)
+target_link_libraries(CanvasFabric PRIVATE canvasfabric_board Qt6::Concurrent user32 dwmapi hid)
 target_compile_definitions(CanvasFabric PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
 if(MSVC)

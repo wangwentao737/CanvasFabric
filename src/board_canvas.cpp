@@ -594,6 +594,41 @@ void BoardCanvas::insertPages(QList<BoardPage> pages)
     resetView();
 }
 
+bool BoardCanvas::moveAnnotationsToBoard(const QList<BoardCanvas *> &sources, QString &error)
+{
+    if (desktop_ || std::any_of(sources.cbegin(), sources.cend(), [](const auto *source) {
+            return !source || !source->desktop_;
+        }))
+        return false;
+    finishTextEdit();
+    const auto background = whiteboardBackground();
+    QList<BoardPage> pages;
+    for (auto *source : sources) {
+        source->finishTextEdit();
+        if (source->page().objects.isEmpty())
+            continue;
+        auto transferred = source->page();
+        transferred.id = QUuid::createUuid();
+        transferred.name = uiText("屏幕批注");
+        transferred.background = background;
+        for (auto &object : transferred.objects)
+            object.id = QUuid::createUuid();
+        pages.append(std::move(transferred));
+    }
+    if (pages.isEmpty())
+        return false;
+
+    auto candidate = document();
+    candidate.pages.append(pages);
+    if (!boardFitsStorage(candidate, error))
+        return false;
+
+    insertPages(std::move(pages));
+    for (auto *source : sources)
+        source->clearPage();
+    return true;
+}
+
 bool BoardCanvas::duplicatePage(QString &error)
 {
     if (desktop_)
@@ -1706,22 +1741,41 @@ void BoardCanvas::wheelEvent(QWheelEvent *event)
     event->accept();
 }
 
+bool BoardCanvas::handleObjectShortcut(QKeyEvent &event)
+{
+    const auto *focus = QApplication::focusWidget();
+    if (desktop_ || (textEdit_ && focus && (textEdit_->frame->isAncestorOf(focus)
+        || textEdit_->format->isAncestorOf(focus) || textEdit_->sizeMenu->isAncestorOf(focus))))
+        return false;
+    const bool copy = event.matches(QKeySequence::Copy);
+    const bool paste = event.matches(QKeySequence::Paste);
+    const bool remove = event.matches(QKeySequence::Delete);
+    if (!copy && !paste && !remove)
+        return false;
+    if (event.type() == QEvent::KeyPress) {
+        if (copy)
+            saveSelection();
+        else if (paste)
+            pasteSelection(rect().center());
+        else
+            deleteSelection();
+    }
+    event.accept();
+    return true;
+}
+
 void BoardCanvas::keyPressEvent(QKeyEvent *event)
 {
+    if (handleObjectShortcut(*event))
+        return;
     if (desktop_) {
         QWidget::keyPressEvent(event);
         return;
     }
-    if (event->matches(QKeySequence::Copy))
-        saveSelection();
-    else if (event->matches(QKeySequence::Paste))
-        pasteSelection(rect().center());
-    else if (event->matches(QKeySequence::Undo))
+    if (event->matches(QKeySequence::Undo))
         undo();
     else if (event->matches(QKeySequence::Redo))
         redo();
-    else if (event->key() == Qt::Key_Delete)
-        deleteSelection();
     else if (event->key() == Qt::Key_Escape) {
         cancel();
         clearSelection();
