@@ -40,6 +40,7 @@ public:
             ProjectRecovery snapshots;
             const auto root = folder + (desktop ? "/overlay" : "/board");
             snapshots.setFolder(root);
+            snapshots.format = ProjectFormat::Compact;
             CHECK(snapshots.synchronize(board, true));
             CHECK(snapshots.lastSuccess().isValid() && snapshots.savedRevision() == board.revision());
             auto previous = snapshots.savedRevision();
@@ -70,6 +71,7 @@ public:
             ProjectRecovery fresh;
             fresh.setFolder(root);
             CHECK(fresh.restore(restored, desktop) && restored.page().name == "latest");
+            CHECK(fresh.format == ProjectFormat::Compact);
             for (int index = 0; index < 12; ++index) {
                 doc.pages.first().name = QString::number(index);
                 board.setDocument(doc, false);
@@ -95,12 +97,36 @@ public:
         ink.points = {{{MaximumCoordinate, -MaximumCoordinate}, {}},
                       {{std::nextafter(1., 2.), 1.234567890123456e-20}, 0.},
                       {{-0.001234567890123456, 0.7}, std::nextafter(1., 0.)}};
-        page.objects = {text, ink};
+        BoardObject image;
+        image.kind = ObjectKind::Image;
+        image.points = {{{5., 7.}, {}}, {{37., 41.}, {}}};
+        image.image = QImage(32, 34, QImage::Format_ARGB32_Premultiplied);
+        image.image.fill(Qt::cyan);
+        image.imageRotation = 47.25;
+        page.objects = {text, ink, image};
         QString error;
         CHECK(saveBoard(path, doc, error));
         auto loaded = openBoard(path, error);
         CHECK(loaded && loaded->pages.first().name == page.name);
+        const auto compatible = readFile(path);
+        CHECK(saveBoard(path, doc, error, ProjectFormat::Compact));
+        const auto compact = readFile(path);
+        ProjectFormat format = ProjectFormat::Compatible;
+        loaded = openBoard(path, error, nullptr, &format);
+        CHECK(loaded && format == ProjectFormat::Compact && loaded->pages.first().background.alpha() == 0);
+        CHECK(saveBoard(path, *loaded, error) && readFile(path) == compatible);
+        for (int offset : {13, 17, 29, int(compact.size() - 1), -1}) {
+            auto bad = compact;
+            if (offset < 0)
+                bad.chop(1);
+            else
+                bad[offset] ^= char(0x70);
+            writeFile(path, bad);
+            CHECK(!openBoard(path, error) && !error.isEmpty());
+        }
         const auto &copy = loaded->pages.first().objects;
+        CHECK(copy.size() == 3 && copy[2].imageRotation == image.imageRotation);
+        CHECK(copy[2].image.pixelColor(10, 10) == QColor(Qt::cyan));
         CHECK(copy[0].text == text.text && copy[1].points.size() == ink.points.size());
         for (int i = 0; i < ink.points.size(); ++i) {
             CHECK(copy[1].points[i].position.x() == ink.points[i].position.x());

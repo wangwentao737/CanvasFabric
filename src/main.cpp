@@ -1656,6 +1656,7 @@ void addShelfDivider(QBoxLayout &layout, QWidget *parent, int height)
 struct CanvasProject {
     QString path;
     ProjectRecovery recovery;
+    QString repairedSource;
 };
 
 class ProjectSaveProgress final : public QDialog {
@@ -3085,15 +3086,25 @@ private:
         const auto pause = pauseAnnotationForDialog();
         surface.finishTextEdit();
         auto path = project.path;
+        auto format = project.recovery.format;
         if (rename || path.isEmpty()) {
             const auto title = rename ? uiText("工程另存为") : uiText("保存工程");
             const auto suggested = path.isEmpty() ? (&surface == board_ ? QStringLiteral("CanvasFabric.canvasfabric")
                 : QStringLiteral("CanvasFabric-Annotations.canvasfabric")) : path;
-            path = chooseCanvasFile(activeWindow(), title, suggested, uiText("CanvasFabric 工程 (*.canvasfabric)"),
-                                    QFileDialog::AcceptSave, QStringLiteral("canvasfabric"));
+            const auto compatible = uiText("兼容工程 (*.canvasfabric)");
+            const auto compact = uiText("紧凑工程（仅新版） (*.canvasfabric)");
+            auto filter = format == ProjectFormat::Compact ? compact : compatible;
+            path = chooseCanvasFile(activeWindow(), title, suggested, compatible + QStringLiteral(";;") + compact,
+                                    QFileDialog::AcceptSave, QStringLiteral("canvasfabric"), &filter);
+            format = filter == compact ? ProjectFormat::Compact : ProjectFormat::Compatible;
         }
         if (path.isEmpty())
             return false;
+        if ((!project.repairedSource.isEmpty() && sameProjectPath(path, project.repairedSource))
+            || (format != project.recovery.format && !project.path.isEmpty() && sameProjectPath(path, project.path))) {
+            QMessageBox::warning(activeWindow(), uiText("保存工程"), uiText("请换一个文件名，保留原工程。"));
+            return false;
+        }
         const bool reserved = std::any_of(projects_.cbegin(), projects_.cend(), [&path](const auto &entry) {
             return entry.second.recovery.isSnapshot(path);
         });
@@ -3105,9 +3116,9 @@ private:
         QFutureWatcher<ProjectSaveResult> job;
         connect(&job, &QFutureWatcher<ProjectSaveResult>::finished, &progress, &QDialog::accept);
         const auto writtenRevision = surface.revision();
-        auto write = QtConcurrent::run([path, document = surface.document(), recovery = project.recovery]() mutable {
+        auto write = QtConcurrent::run([path, format, document = surface.document(), recovery = project.recovery]() mutable {
             QString error;
-            if (saveBoard(path, document, error))
+            if (saveBoard(path, document, error, format))
                 recovery.remove();
             return ProjectSaveResult{std::move(error), std::move(recovery)};
         });
@@ -3121,6 +3132,7 @@ private:
         }
         project.path = path;
         project.recovery = std::move(result.recovery);
+        project.recovery.format = format;
         if (surface.revision() != writtenRevision) {
             if (automaticRecovery_)
                 project.recovery.synchronize(surface, false, true);
@@ -3143,7 +3155,8 @@ private:
             return;
         QString error;
         bool repaired = false;
-        auto document = openBoard(path, error, &repaired);
+        ProjectFormat format;
+        auto document = openBoard(path, error, &repaired, &format);
         if (!document) {
             QMessageBox::warning(activeWindow(), uiText("打开失败"), error);
             return;
@@ -3163,6 +3176,8 @@ private:
             return entry.second.recovery.isSnapshot(path);
         });
         project.recovery.remove();
+        project.recovery.format = format;
+        project.repairedSource = repaired ? path : QString{};
         project.path = recovery || repaired ? QString{} : path;
         surface.setDocument(std::move(*document), !recovery && !repaired);
         if (repaired)

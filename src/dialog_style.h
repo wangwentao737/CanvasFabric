@@ -177,7 +177,8 @@ inline QVBoxLayout *canvasDialogLayout(QDialog &dialog, const QString &title, co
 }
 
 inline QString chooseCanvasFile(QWidget *parent, const QString &title, const QString &suggested,
-                                const QString &filter, QFileDialog::AcceptMode mode, const QString &suffix = {})
+                                const QString &filter, QFileDialog::AcceptMode mode, const QString &suffix = {},
+                                QString *selectedFilter = nullptr)
 {
     QFileDialog dialog(parent);
     dialog.setWindowTitle(title);
@@ -185,6 +186,8 @@ inline QString chooseCanvasFile(QWidget *parent, const QString &title, const QSt
     dialog.setFileMode(mode == QFileDialog::AcceptSave ? QFileDialog::AnyFile : QFileDialog::ExistingFile);
     dialog.setDefaultSuffix(suffix);
     dialog.setNameFilter(filter);
+    if (selectedFilter)
+        dialog.selectNameFilter(*selectedFilter);
     if (!suggested.isEmpty()) {
         const QFileInfo file(suggested);
         if (file.isAbsolute())
@@ -193,6 +196,8 @@ inline QString chooseCanvasFile(QWidget *parent, const QString &title, const QSt
     }
     if (dialog.exec() != QDialog::Accepted)
         return {};
+    if (selectedFilter)
+        *selectedFilter = dialog.selectedNameFilter();
     return dialog.selectedFiles().value(0);
 }
 

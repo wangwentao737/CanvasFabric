@@ -29,6 +29,7 @@
 #include <compressapi.h>
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <limits>
@@ -42,6 +43,7 @@ constexpr int ImageFormatVersion = 2;
 constexpr qsizetype MinimumCompressionBytes = 32 * 1024;
 constexpr QByteArrayView CompressedProjectMagic("CanvasFabric\x1a");
 constexpr char CompressedProjectVersion = 1;
+constexpr char CompactVersion = 2;
 constexpr qsizetype ProjectSizeOffset = CompressedProjectMagic.size() + 1;
 constexpr qsizetype ProjectDigestOffset = ProjectSizeOffset + sizeof(quint32);
 constexpr qsizetype ProjectDigestSize = 32;
@@ -71,9 +73,9 @@ QByteArray projectDigest(QByteArrayView json)
     return QCryptographicHash::hash(json, QCryptographicHash::Sha256);
 }
 
-QByteArray compressProject(QByteArrayView json)
+QByteArray compressProject(QByteArrayView json, bool compact)
 {
-    if (json.size() < MinimumCompressionBytes)
+    if (!compact && json.size() < MinimumCompressionBytes)
         return {};
     COMPRESSOR_HANDLE compressor = nullptr;
     if (!CreateCompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &compressor))
@@ -81,7 +83,8 @@ QByteArray compressProject(QByteArrayView json)
     const auto close = qScopeGuard([compressor] { CloseCompressor(compressor); });
 
     // Keep the original layout unless compression saves at least five percent.
-    QByteArray packed(json.size() - json.size() / 20, Qt::Uninitialized);
+    QByteArray packed(compact ? json.size() + json.size() / 10 + 4096
+                              : json.size() - json.size() / 20, Qt::Uninitialized);
     auto *header = packed.data();
     SIZE_T compressedSize = 0;
     if (!Compress(compressor, json.data(), SIZE_T(json.size()), header + ProjectHeaderSize,
@@ -89,11 +92,14 @@ QByteArray compressProject(QByteArrayView json)
         return {};
 
     std::copy_n(CompressedProjectMagic.data(), CompressedProjectMagic.size(), header);
-    header[CompressedProjectMagic.size()] = CompressedProjectVersion;
+    header[CompressedProjectMagic.size()] = compact ? CompactVersion : CompressedProjectVersion;
     qToLittleEndian(quint32(json.size()), header + ProjectSizeOffset);
     const auto digest = projectDigest(json);
     std::copy_n(digest.constData(), ProjectDigestSize, header + ProjectDigestOffset);
     packed.resize(ProjectHeaderSize + qsizetype(compressedSize));
+    // Cover even unused codec padding and detect a truncated stream before decoding.
+    if (compact)
+        packed.append(projectDigest(packed));
     return packed;
 }
 
@@ -102,9 +108,16 @@ QByteArray decompressProject(QByteArrayView packed, QString &error)
     error = uiText("工程压缩数据已损坏。");
     if (packed.size() <= ProjectHeaderSize)
         return {};
-    if (packed[CompressedProjectMagic.size()] != CompressedProjectVersion) {
+    const char version = packed[CompressedProjectMagic.size()];
+    if (version != CompressedProjectVersion && version != CompactVersion) {
         error = uiText("此版本无法打开该工程格式。");
         return {};
+    }
+    if (version == CompactVersion) {
+        if (packed.size() <= ProjectHeaderSize + ProjectDigestSize
+            || projectDigest(packed.chopped(ProjectDigestSize)) != packed.last(ProjectDigestSize))
+            return {};
+        packed = packed.chopped(ProjectDigestSize);
     }
     const auto size = qFromLittleEndian<quint32>(packed.data() + ProjectSizeOffset);
     if (size > MaximumFileBytes) {
@@ -308,8 +321,64 @@ std::optional<QJsonArray> writeObjects(const QList<BoardObject> &objects, int &v
     return output;
 }
 
+// v2 payload: LE32 metadata length, LE32 object count, JSON without samples,
+// one LE32 sample count per object and 24 byte planes of IEEE-754 XOR deltas.
+// Each object starts from zero. The reserved NaN distinguishes no pressure from 0.
+constexpr quint64 MissingPressure = 0x7ff8000000000000ULL;
+constexpr qsizetype BytesPerSample = 24;
+
+struct CompactReader {
+    QByteArrayView counts;
+    QByteArrayView planes;
+    qsizetype offset = 0;
+
+    QByteArray metadata(QByteArrayView raw)
+    {
+        if (raw.size() < 8)
+            return {};
+        const qsizetype size = qFromLittleEndian<quint32>(raw.data());
+        const qsizetype table = qsizetype(qFromLittleEndian<quint32>(raw.data() + 4)) * 4;
+        if (size > raw.size() - 8 || table > raw.size() - 8 - size)
+            return {};
+        counts = raw.sliced(8 + size, table);
+        planes = raw.sliced(8 + size + table);
+        if (planes.size() % BytesPerSample)
+            return {};
+        return QByteArray(raw.data() + 8, size);
+    }
+
+    bool read(QList<InkPoint> &samples)
+    {
+        if (counts.isEmpty())
+            return false;
+        const qsizetype count = qFromLittleEndian<quint32>(counts.data());
+        counts = counts.sliced(4);
+        const auto total = planes.size() / BytesPerSample;
+        if (!count || count > total - offset)
+            return false;
+        samples.reserve(count);
+        quint64 value[3]{};
+        for (qsizetype i = 0; i < count; ++i, ++offset) {
+            for (int j = 0; j < BytesPerSample; ++j)
+                value[j / 8] ^= quint64(quint8(planes[j * total + offset])) << (8 * (j % 8));
+            const auto x = std::bit_cast<double>(value[0]);
+            const auto y = std::bit_cast<double>(value[1]);
+            const auto p = std::bit_cast<double>(value[2]);
+            if (!(std::abs(x) <= MaximumCoordinate && std::abs(y) <= MaximumCoordinate)
+                || (value[2] != MissingPressure && !(p >= 0 && p <= 1)))
+                return false;
+            InkPoint sample{{x, y}, {}};
+            if (value[2] != MissingPressure)
+                sample.pressure = p;
+            samples.append(sample);
+        }
+        return true;
+    }
+};
+
 std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUuid> &seen,
-                                             int version, qint64 &remainingPixels, bool *repaired = nullptr)
+                                             int version, qint64 &remainingPixels, bool *repaired = nullptr,
+                                             CompactReader *packed = nullptr)
 {
     // Old builds let repeated selection scaling produce positive sub-minimum sizes.
     const auto dimension = [repaired](qreal value) {
@@ -334,23 +403,28 @@ std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUui
         const auto width = node.value(QStringLiteral("width")).toArray();
         const auto curve = node.value(QStringLiteral("pressureExponent"));
         const auto points = node.value(QStringLiteral("points")).toArray();
+        QList<InkPoint> samples;
+        if (packed && (!node.value(QStringLiteral("points")).isArray() || !points.isEmpty()
+                       || !packed->read(samples)))
+            return std::nullopt;
+        const auto count = packed ? samples.size() : points.size();
         if (id.isNull() || seen.contains(id) || !kind || !color.isValid()
             || width.size() != 2 || !isNumberIn(width.at(0), std::numeric_limits<double>::min(), MaximumCoordinate)
             || !isNumberIn(width.at(1), width.at(0).toDouble(), MaximumCoordinate)
-            || !isNumberIn(curve, 0.01, 20) || points.isEmpty())
+            || !isNumberIn(curve, 0.01, 20) || count == 0)
             return std::nullopt;
         const auto text = node.value(QStringLiteral("text")).toString();
         const auto textSize = node.value(QStringLiteral("textSize"));
         if (*kind == ObjectKind::Text) {
-            if (points.size() != 1 || text.size() > MaximumBoardTextLength || text.trimmed().isEmpty()
+            if (count != 1 || text.size() > MaximumBoardTextLength || text.trimmed().isEmpty()
                 || !isNumberIn(textSize, std::numeric_limits<double>::min(), MaximumCoordinate))
                 return std::nullopt;
-        } else if (*kind != ObjectKind::Stroke && points.size() != 2) {
+        } else if (*kind != ObjectKind::Stroke && count != 2) {
             return std::nullopt;
         }
         seen.insert(id);
-        QList<InkPoint> samples;
-        samples.reserve(points.size());
+        if (!packed)
+            samples.reserve(count);
         for (const auto &point : points) {
             const auto coordinates = point.toArray();
             if ((coordinates.size() != 2 && coordinates.size() != 3)
@@ -1041,6 +1115,50 @@ static SerializedBoard serializeMetadata(const BoardDocument &document, QString 
     }).toJson(QJsonDocument::Compact), images.reusedLoaded()};
 }
 
+static SerializedBoard compactBoard(const BoardDocument &document, QString &error, bool reuseLoaded)
+{
+    auto meta = serializeMetadata(document, error, reuseLoaded);
+    if (meta.contents.isEmpty())
+        return {};
+    qsizetype count = 0, total = 0;
+    for (const auto &page : document.pages) {
+        count += page.objects.size();
+        for (const auto &object : page.objects)
+            total += object.points.size();
+    }
+    const auto size = 8 + meta.contents.size() + 4 * count + BytesPerSample * total;
+    if (size > MaximumFileBytes) {
+        error = uiText("紧凑工程展开后超过 64 MiB，请另存为兼容工程或分段保存。");
+        return {{}, meta.reusedLoadedImages};
+    }
+    QByteArray raw(size, Qt::Uninitialized);
+    qToLittleEndian(quint32(meta.contents.size()), raw.data());
+    qToLittleEndian(quint32(count), raw.data() + 4);
+    auto *counts = std::copy_n(meta.contents.constData(), meta.contents.size(), raw.data() + 8);
+    auto *planes = counts + count * 4;
+    qsizetype offset = 0;
+    for (const auto &page : document.pages) {
+        for (const auto &object : page.objects) {
+            qToLittleEndian(quint32(object.points.size()), counts);
+            counts += 4;
+            quint64 previous[3]{};
+            for (const auto &point : object.points) {
+                const quint64 bits[] = {std::bit_cast<quint64>(point.position.x()),
+                                        std::bit_cast<quint64>(point.position.y()),
+                                        point.pressure ? std::bit_cast<quint64>(*point.pressure) : MissingPressure};
+                for (int k = 0; k < 3; ++k) {
+                    const auto delta = bits[k] ^ previous[k];
+                    previous[k] = bits[k];
+                    for (int b = 0; b < 8; ++b)
+                        planes[(k * 8 + b) * total + offset] = char(delta >> (8 * b));
+                }
+                ++offset;
+            }
+        }
+    }
+    return {std::move(raw), meta.reusedLoadedImages};
+}
+
 static void appendSamples(QByteArray &output, const QList<InkPoint> &points)
 {
     // Each finite double needs at most 24 ASCII characters in shortest general format.
@@ -1148,18 +1266,20 @@ static bool validDocument(const BoardDocument &document)
     return true;
 }
 
-static QByteArray boardFileContents(const BoardDocument &document, QString &error)
+static QByteArray boardFileContents(const BoardDocument &document, QString &error, bool compact = false)
 {
     error.clear();
     if (!validDocument(document)) {
         error = uiText("板页或对象的尺寸、坐标或内容无效，请撤销最近的修改后重试。");
         return {};
     }
-    auto serialized = serializeBoard(document, error, true);
-    if (serialized.contents.size() > MaximumFileBytes && serialized.reusedLoadedImages) {
+    const auto encode = compact ? compactBoard : serializeBoard;
+    auto serialized = encode(document, error, true);
+    if ((serialized.contents.size() > MaximumFileBytes || serialized.contents.isEmpty()) && serialized.reusedLoadedImages) {
+        error.clear();
         // Older PNG encoders may have produced larger payloads for the same pixels.
         serialized.contents.clear();
-        serialized = serializeBoard(document, error, false);
+        serialized = encode(document, error, false);
     }
     if (serialized.contents.size() > MaximumFileBytes) {
         error = uiText("工程超过 64 MiB。");
@@ -1173,13 +1293,19 @@ bool boardFitsStorage(const BoardDocument &document, QString &error)
     return !boardFileContents(document, error).isEmpty();
 }
 
-bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error)
+bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error, ProjectFormat format)
 {
-    auto contents = boardFileContents(document, error);
+    const bool compact = format == ProjectFormat::Compact;
+    auto contents = boardFileContents(document, error, compact);
     if (contents.isEmpty())
         return false;
-    if (auto compressed = compressProject(contents); !compressed.isEmpty())
+    if (auto compressed = compressProject(contents, compact);
+        !compressed.isEmpty() && compressed.size() <= MaximumFileBytes) {
         contents = std::move(compressed);
+    } else if (compact) {
+        error = uiText("紧凑工程压缩失败，请另存为兼容工程或分段保存。");
+        return false;
+    }
     QSaveFile file(fileName);
     if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size() || !file.commit()) {
         error = file.errorString();
@@ -1240,7 +1366,7 @@ bool sameProjectPath(const QString &a, const QString &b)
     return !a.isEmpty() && !b.isEmpty() && resolved(a).compare(resolved(b), Qt::CaseInsensitive) == 0;
 }
 
-std::optional<BoardDocument> openBoard(const QString &fileName, QString &error, bool *repaired)
+std::optional<BoardDocument> openBoard(const QString &fileName, QString &error, bool *repaired, ProjectFormat *format)
 {
     if (repaired)
         *repaired = false;
@@ -1254,13 +1380,17 @@ std::optional<BoardDocument> openBoard(const QString &fileName, QString &error, 
         error = uiText("工程超过 64 MiB。");
         return std::nullopt;
     }
+    bool compact = false;
     if (QByteArrayView(contents).startsWith(CompressedProjectMagic)) {
+        compact = contents.size() > CompressedProjectMagic.size()
+            && contents.at(CompressedProjectMagic.size()) == CompactVersion;
         contents = decompressProject(contents, error);
         if (contents.isEmpty())
             return std::nullopt;
     }
+    CompactReader reader;
     QJsonParseError parse;
-    const auto root = QJsonDocument::fromJson(contents, &parse).object();
+    const auto root = QJsonDocument::fromJson(compact ? reader.metadata(contents) : contents, &parse).object();
     if (parse.error != QJsonParseError::NoError || root.value(QStringLiteral("format")) != QStringLiteral("CanvasFabric")) {
         error = uiText("无法读取 CanvasFabric 工程。");
         return std::nullopt;
@@ -1287,12 +1417,17 @@ std::optional<BoardDocument> openBoard(const QString &fileName, QString &error, 
             || !isNumberIn(size.at(0), 1, MaximumCoordinate) || !isNumberIn(size.at(1), 1, MaximumCoordinate))
             return std::nullopt;
         seen.insert(id);
-        auto objects = readObjects(node.value(QStringLiteral("objects")), seen, version.toInt(), remainingPixels, repaired);
+        auto objects = readObjects(node.value(QStringLiteral("objects")), seen, version.toInt(), remainingPixels, repaired,
+                                   compact ? &reader : nullptr);
         if (!objects)
             return std::nullopt;
         const auto name = node.value(QStringLiteral("name")).toString().left(MaximumBoardPageName);
         document.pages.append({id, QSizeF(size.at(0).toDouble(), size.at(1).toDouble()), background, std::move(*objects), name});
     }
+    if (!reader.counts.isEmpty() || reader.offset * BytesPerSample != reader.planes.size())
+        return std::nullopt;
+    if (format)
+        *format = compact ? ProjectFormat::Compact : ProjectFormat::Compatible;
     error.clear();
     return document;
 }

@@ -120,10 +120,13 @@ bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal r
 bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qreal radius,
                     QList<QRectF> *changedBounds = nullptr, BoardGeometryCache *geometry = nullptr);
 
-bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error);
+enum class ProjectFormat { Compatible, Compact };
+bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error,
+               ProjectFormat format = ProjectFormat::Compatible);
 QString saveBoardParts(const QString &parentFolder, const BoardDocument &document, QString &error);
 bool boardFitsStorage(const BoardDocument &document, QString &error);
-std::optional<BoardDocument> openBoard(const QString &fileName, QString &error, bool *repaired = nullptr);
+std::optional<BoardDocument> openBoard(const QString &fileName, QString &error, bool *repaired = nullptr,
+                                       ProjectFormat *format = nullptr);
 bool sameProjectPath(const QString &a, const QString &b);
 QByteArray encodeClipboard(const QList<BoardObject> &objects);
 std::optional<QList<BoardObject>> decodeClipboard(const QByteArray &contents);

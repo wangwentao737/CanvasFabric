@@ -61,14 +61,14 @@ QString launcherDirectory()
 }
 
 // Return an empty error only after both the file and its active index are durable.
-QString writeSnapshot(const QDir &folder, const BoardDocument &document)
+QString writeSnapshot(const QDir &folder, const BoardDocument &document, ProjectFormat format)
 {
     if (!QDir().mkpath(folder.absolutePath()))
         return uiText("无法创建恢复目录。");
     const auto stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
     const auto name = SnapshotPrefix + stamp + u'-' + QUuid::createUuid().toString(QUuid::WithoutBraces) + SnapshotSuffix;
     QString error;
-    if (!saveBoard(folder.filePath(name), document, error))
+    if (!saveBoard(folder.filePath(name), document, error, format))
         return error.isEmpty() ? uiText("无法写入恢复副本。") : error;
     QSaveFile marker(folder.filePath(ActiveFile));
     const auto contents = name.toUtf8();
@@ -127,9 +127,11 @@ bool ProjectRecovery::restore(BoardCanvas &canvas, bool annotation)
     if (!isSnapshot(path))
         return false;
     QString error;
-    auto document = openBoard(path, error);
+    ProjectFormat loaded;
+    auto document = openBoard(path, error, nullptr, &loaded);
     if (!document || (annotation && (document->pages.size() != 1 || document->pages.first().background.alpha() != 0)))
         return false;
+    format = loaded;
     canvas.setDocument(std::move(*document), false);
     savedRevision_ = canvas.revision();
     lastSuccess_ = QFileInfo(path).lastModified();
@@ -179,8 +181,8 @@ bool ProjectRecovery::synchronize(BoardCanvas &canvas, bool wait, bool retry)
             || (error_ == uiText("工程超过 64 MiB。") && writingRevision_ == canvas.revision())))
         return false;
     writingRevision_ = canvas.revision();
-    write_ = QtConcurrent::run([folder = QDir(folder_), document = canvas.document()] {
-        return writeSnapshot(folder, document);
+    write_ = QtConcurrent::run([folder = QDir(folder_), document = canvas.document(), format = format] {
+        return writeSnapshot(folder, document, format);
     });
     return wait && collectWrite(true);
 }

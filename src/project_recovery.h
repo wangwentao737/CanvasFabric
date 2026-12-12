@@ -1,5 +1,7 @@
 #pragma once
 
+#include "board_document.h"
+
 #include <QFuture>
 #include <QDateTime>
 #include <QString>
@@ -15,6 +17,7 @@ QString projectRecoveryDirectory();
 
 class ProjectRecovery {
 public:
+    ProjectFormat format = ProjectFormat::Compatible;
     void setFolder(QString path) { folder_ = std::move(path); }
     const QString &folder() const { return folder_; }
     bool isSnapshot(const QString &path) const;
