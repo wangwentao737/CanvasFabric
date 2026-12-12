@@ -16,6 +16,7 @@ class BoardCanvas;
 class PagePanel final : public QFrame {
 public:
     explicit PagePanel(BoardCanvas &board, QWidget *parent = nullptr);
+    QSize sizeHint() const override;
     void synchronize();
     std::function<void()> closePanel;
 

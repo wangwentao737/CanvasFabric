@@ -29,7 +29,7 @@ inline QFont controlFont(QFont font)
     if (font.pointSizeF() > 0.0 && font.pointSizeF() < 10.0)
         font.setPointSizeF(10.0);
     font.setHintingPreference(QFont::PreferFullHinting);
-    font.setStyleStrategy(static_cast<QFont::StyleStrategy>(font.styleStrategy() | QFont::NoSubpixelAntialias));
+    font.setStyleStrategy(static_cast<QFont::StyleStrategy>(font.styleStrategy() | QFont::PreferAntialias | QFont::NoSubpixelAntialias));
     return font;
 }
 
@@ -49,7 +49,7 @@ inline QIcon checkIcon()
         image.setDevicePixelRatio(ratio);
         image.fill(Qt::transparent);
         QPainter painter(&image);
-        drawCheck(painter, QPointF(8, 8), Ink);
+        drawCheck(painter, QPointF(8, 8), Jade.darker(120));
         painter.end();
         icon.addPixmap(image);
     }

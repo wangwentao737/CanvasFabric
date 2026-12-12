@@ -215,9 +215,9 @@ PagePanel::PagePanel(BoardCanvas &board, QWidget *parent) : QFrame(parent), boar
             "min-height: 24px; padding: 2px 7px; }"
         "QPushButton:hover { background: #dbf0e6; border-color: #afd8c3; }"
         "QPushButton:focus { border-color: #358666; }"
-        "QPushButton#pageAdd { color: white; background: #156b50; border-color: #156b50; }"
-        "QPushButton#pageAdd:hover { background: #115d45; }"
-        "QPushButton#pageAdd:focus { border-color: #97e3bc; }"
+        "QPushButton#pageAdd { color: #07563e; background: #def3e8; border-color: #a4d6bd; }"
+        "QPushButton#pageAdd:hover { background: #c9eada; }"
+        "QPushButton#pageAdd:focus { border-color: #338360; }"
         "QPushButton#pageDelete:enabled { background: #fff1f2; color: #973749; border-color: #efd4d8; }"
         "QPushButton#pageDelete:enabled:hover { background: #f9e2e6; }"
         "QPushButton#pageDelete:focus { border-color: #ac5666; }"
@@ -295,6 +295,14 @@ PagePanel::PagePanel(BoardCanvas &board, QWidget *parent) : QFrame(parent), boar
     });
     connect(rename, &QPushButton::clicked, this, [this] { renameCurrentPage(); });
     connect(remove_, &QPushButton::clicked, this, [this] { board_.deletePage(); });
+}
+
+QSize PagePanel::sizeHint() const
+{
+    const int visibleRows = qBound(1, list_->count(), 5);
+    const int rowHeight = list_->sizeHintForRow(0);
+    const int controls = layout()->sizeHint().height() - list_->sizeHint().height();
+    return QSize(minimumSizeHint().width(), controls + visibleRows * qMax(70, rowHeight) + 4);
 }
 
 void PagePanel::synchronize()

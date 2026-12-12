@@ -24,6 +24,8 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScreen>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTimer>
@@ -538,7 +540,10 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     const bool desktop = tiles.at(currentPage).desktop;
     PdfExportDialog dialog(parent);
     dialog.setWindowTitle(uiText("导出 PDF"));
-    styleCanvasDialog(dialog, QSize(875, 620));
+    QSize initial(875, 710);
+    if (auto *display = dialog.screen())
+        initial = initial.boundedTo(display->availableGeometry().size() - QSize(70, 85));
+    styleCanvasDialog(dialog, initial);
     auto *layout = canvasDialogLayout(dialog, dialog.windowTitle(),
         desktop ? uiText("可只保存墨迹，也可把桌面背景一并导出。")
                 : QString{});
@@ -546,16 +551,22 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     body->setSpacing(12);
     layout->addLayout(body, 1);
     auto *preview = new PaperPreview;
-    preview->setMinimumSize(350, 320);
+    preview->setMinimumSize(280, 220);
     body->addWidget(preview, 1);
-    auto *optionsCard = new QFrame(&dialog);
+    auto *optionsArea = new QScrollArea(&dialog);
+    optionsArea->setFrameShape(QFrame::NoFrame);
+    optionsArea->setWidgetResizable(true);
+    optionsArea->setMinimumWidth(255);
+    optionsArea->setMaximumWidth(298);
+    optionsArea->viewport()->setAutoFillBackground(false);
+    auto *optionsCard = new QFrame;
     optionsCard->setObjectName(QStringLiteral("dialogCard"));
-    optionsCard->setMinimumWidth(230);
-    optionsCard->setMaximumWidth(275);
     auto *options = new QVBoxLayout(optionsCard);
     options->setContentsMargins(15, 14, 15, 14);
     options->setSpacing(8);
-    body->addWidget(optionsCard);
+    optionsArea->setWidget(optionsCard);
+    optionsCard->setAutoFillBackground(false);
+    body->addWidget(optionsArea);
     auto *progressRow = new QWidget(&dialog);
     auto *progressLayout = new QHBoxLayout(progressRow);
     progressLayout->setContentsMargins(0, 0, 0, 0);

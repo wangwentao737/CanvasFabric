@@ -107,7 +107,7 @@ QIcon selectionCommandIcon(SelectionCommand command)
         glyph.fill(Qt::transparent);
         QPainter painter(&glyph);
         painter.setRenderHint(QPainter::Antialiasing);
-        const auto ink = command == SelectionCommand::Delete ? QColor("#ffc9c7") : QColor("#bbefd8");
+        const auto ink = command == SelectionCommand::Delete ? QColor("#b34450") : theme::Jade;
         painter.setPen(QPen(ink, 1.55, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         const auto line = [&painter](std::initializer_list<QPointF> points) {
             painter.drawPolyline(points.begin(), static_cast<int>(points.size()));
@@ -352,20 +352,20 @@ BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
     selectionBar_->setFont(theme::controlFont(font()));
     selectionBar_->setAttribute(Qt::WA_StyledBackground);
     selectionBar_->setStyleSheet(QStringLiteral(
-        "QWidget#selectionBar { background: #163f34; border: 1px solid #79a493; border-radius: 14px; }"
-        "QPushButton { color: #f5fffb; background: transparent; border: 1px solid transparent; "
+        "QWidget#selectionBar { background: #fefffe; border: 1px solid #abcbbc; border-radius: 14px; }"
+        "QPushButton { color: #1e3f34; background: transparent; border: 1px solid transparent; "
             "border-radius: 9px; min-height: 30px; padding: 3px 10px; }"
-        "QPushButton#selectionEditText { background: #26604e; }"
+        "QPushButton#selectionEditText { background: #e4f5eb; font-weight: 600; }"
         "QPushButton:hover, QPushButton[penHover=\"true\"], "
         "QPushButton#selectionEditText:hover, QPushButton#selectionEditText[penHover=\"true\"] { "
-            "background: #306c58; border-color: #87d1ac; }"
-        "QPushButton:pressed, QPushButton#selectionEditText:pressed { background: #0a2c24; }"
-        "QPushButton#selectionDelete { background: #503637; color: #ffe0de; }"
+            "background: #e0f4ea; border-color: #99ccb4; }"
+        "QPushButton:pressed, QPushButton#selectionEditText:pressed { background: #c3e7d6; }"
+        "QPushButton#selectionDelete { background: #fff1f2; color: #a03444; }"
         "QPushButton#selectionDelete:hover, QPushButton#selectionDelete[penHover=\"true\"] { "
-            "background: #823e45; border-color: #ffb4b6; }"
-        "QPushButton#selectionDelete:pressed { background: #6c2834; }"
-        "QPushButton:focus, QPushButton#selectionDelete:focus, QPushButton#selectionEditText:focus { "
-            "border-color: #ffffff; }"));
+            "background: #fbe0e3; border-color: #d798a1; }"
+        "QPushButton#selectionDelete:pressed { background: #f5c9cf; }"
+        "QPushButton:focus, QPushButton#selectionEditText:focus { border-color: #338360; }"
+        "QPushButton#selectionDelete:focus { border-color: #b34450; }"));
     auto *row = new QHBoxLayout(selectionBar_);
     row->setContentsMargins(5, 5, 5, 5);
     row->setSpacing(2);
@@ -1842,7 +1842,13 @@ void BoardCanvas::contextMenuEvent(QContextMenuEvent *event)
         return;
     }
     QMenu menu;
-    auto *paste = menu.addAction(uiText("粘贴"));
+    menu.setFont(theme::controlFont(font()));
+    menu.setStyleSheet(QStringLiteral(
+        "QMenu { background: #fefffe; color: #1e3f34; border: 1px solid #abcbbc; padding: 5px; }"
+        "QMenu::item { padding: 8px 20px 8px 10px; border-radius: 7px; }"
+        "QMenu::item:selected { background: #e0f4ea; }"
+        "QMenu::item:disabled { color: #788b82; }"));
+    auto *paste = menu.addAction(selectionCommandIcon(SelectionCommand::Paste), uiText("粘贴"));
     paste->setEnabled(canPaste());
     if (menu.exec(event->globalPos()) == paste)
         pasteSelection(event->pos());
@@ -2596,25 +2602,23 @@ void BoardCanvas::openTextEditor(QPointF position, QRectF region, QUuid requeste
     format->setObjectName(QStringLiteral("canvasTextFormat"));
     format->setFont(theme::controlFont(font()));
     format->setStyleSheet(QStringLiteral(
-        "QFrame#canvasTextFormat { background: #163f34; border: 1px solid #79a493; border-radius: 14px; }"
-        "QFrame#textFormatDivider { background: #527e6f; border: 0; }"
-        "QFrame#textSizePicker { background: #f0f8f4; border: 1px solid #f0f8f4; border-radius: 9px; }"
+        "QFrame#canvasTextFormat { background: #fefffe; border: 1px solid #abcbbc; border-radius: 14px; }"
+        "QFrame#textFormatDivider { background: #d5e6dc; border: 0; }"
+        "QFrame#textSizePicker { background: #eff7f2; border: 1px solid #dbece1; border-radius: 9px; }"
         "QLineEdit { color: #14392d; background: transparent; border: 1px solid transparent; "
             "border-radius: 6px; padding: 2px; font-weight: 600; }"
         "QLineEdit:focus { border-color: #267f5d; background: #ffffff; }"
-        "QToolButton { color: #f5fffb; min-height: 32px; padding: 1px 3px; border-radius: 8px; "
+        "QToolButton { color: #234a3c; min-height: 32px; padding: 1px 3px; border-radius: 8px; "
             "background: transparent; border: 1px solid transparent; }"
         "QToolButton#textSizeToggle { border-radius: 6px; min-width: 26px; min-height: 28px; padding: 0; }"
-        "QToolButton#textSizeToggle:hover, QToolButton#textSizeToggle:checked { background: #cdeade; }"
-        "QToolButton#textSizeToggle:focus { border-color: #267f5d; }"
-        "QToolButton:hover { background: #306c58; }"
-        "QToolButton:checked { background: #bcebd4; color: #103828; }"
-        "QToolButton:pressed { background: #599c80; }"
-        "QToolButton:focus { border-color: #ffffff; }"
-        "QToolButton:checked:focus { border-color: #388d69; }"
-        "QToolButton#textDone { background: #91e2bd; }"
+        "QToolButton#textSizeToggle:hover, QToolButton#textSizeToggle:checked { background: #d9eee3; }"
+        "QToolButton:hover { background: #edf7f1; }"
+        "QToolButton:checked { background: #def3e8; color: #07563e; border-color: #a4d6bd; }"
+        "QToolButton:pressed { background: #c6e9d7; }"
+        "QToolButton#textDone { background: #cbefdf; border-color: #a9dec8; }"
         "QToolButton#textDone:hover { background: #bcebd4; }"
-        "QToolButton#textDone:pressed { background: #75cba5; }"));
+        "QToolButton#textDone:pressed { background: #9edbbf; }"
+        "QToolButton:focus, QToolButton#textDone:focus, QToolButton#textSizeToggle:focus { border-color: #267f5d; }"));
     auto *controls = new QHBoxLayout(format);
     controls->setContentsMargins(6, 6, 6, 6);
     controls->setSpacing(3);
@@ -2652,9 +2656,9 @@ void BoardCanvas::openTextEditor(QPointF position, QRectF region, QUuid requeste
         "QFrame#canvasTextSizeMenu { background: #fafdfb; border: 1px solid #a6c4b4; border-radius: 12px; }"
         "QToolButton { min-height: 32px; min-width: 39px; border: 1px solid transparent; border-radius: 7px; color: #203b30; }"
         "QToolButton:hover { background: #e5f2eb; }"
-        "QToolButton:checked { background: #156b50; color: #ffffff; font-weight: 600; }"
+        "QToolButton:checked { background: #def3e8; color: #07563e; border-color: #a4d6bd; font-weight: 600; }"
         "QToolButton:focus { border-color: #358666; }"
-        "QToolButton:checked:focus { border-color: #a6e6cb; }"));
+        "QToolButton:checked:focus { border-color: #267f5d; }"));
     auto *sizes = new QGridLayout(sizeMenu);
     sizes->setContentsMargins(6, 6, 6, 6);
     sizes->setSpacing(3);
@@ -2779,7 +2783,7 @@ void BoardCanvas::positionTextEditor()
     font.setItalic(edit.italic->isChecked());
     font.setUnderline(edit.underline->isChecked());
     font.setHintingPreference(QFont::PreferVerticalHinting);
-    font.setStyleStrategy(QFont::NoSubpixelAntialias);
+    font.setStyleStrategy(static_cast<QFont::StyleStrategy>(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
     if (edit.editor->font() != font)
         edit.editor->setFont(font);
     const QFontMetricsF metrics(font);

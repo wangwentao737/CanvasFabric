@@ -84,10 +84,10 @@ const QString ShelfStyle = QStringLiteral(
     "QFrame#shelf > QToolButton[penPreset=\"true\"] { background: #edf5f0; }"
     "QFrame#shelf > QToolButton:hover { background: #e1eee6; }"
     "QFrame#shelf > QToolButton:pressed { background: #c5e5d4; border-color: #83b69e; }"
-    "QFrame#shelf > QToolButton:checked { color: #ffffff; background: #156b50; "
-        "border-color: #156b50; font-weight: 600; }"
-    "QFrame#shelf > QToolButton:checked:hover { background: #115d45; border-color: #115d45; }"
-    "QFrame#shelf > QToolButton:checked:pressed { background: #104b3a; border-color: #104b3a; }"
+    "QFrame#shelf > QToolButton:checked { color: #07563e; background: #def3e8; "
+        "border-color: #a4d6bd; font-weight: 600; }"
+    "QFrame#shelf > QToolButton:checked:hover { background: #d2efdf; border-color: #90c8ad; }"
+    "QFrame#shelf > QToolButton:checked:pressed { background: #bde6d0; border-color: #80b99e; }"
     "QFrame#shelf > QToolButton[penPreset=\"true\"]:checked { color: #064c36; "
         "background: #dbf0e6; border-color: #8fbfa7; }"
     "QFrame#shelf > QToolButton[penPreset=\"true\"]:checked:hover, "
@@ -402,7 +402,7 @@ QIcon shelfControlIcon(ShelfSymbol symbol)
         auto selected = icon.pixmap(QSize(24, 24), ratio, QIcon::Normal, QIcon::Off);
         QPainter painter(&selected);
         painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        painter.fillRect(QRectF(QPointF(), selected.deviceIndependentSize()), QColor("#f7fffa"));
+        painter.fillRect(QRectF(QPointF(), selected.deviceIndependentSize()), theme::Jade.darker(115));
         painter.end();
         icon.addPixmap(selected, QIcon::Normal, QIcon::On);
         icon.addPixmap(selected, QIcon::Active, QIcon::On);
@@ -1235,7 +1235,7 @@ protected:
         const QRect iconRect((width() - iconSize().width()) / 2, iconTop, iconSize().width(), iconSize().height());
         icon().paint(&painter, iconRect, Qt::AlignCenter, isEnabled() ? QIcon::Normal : QIcon::Disabled,
                      isChecked() ? QIcon::On : QIcon::Off);
-        const auto ink = option.palette.color(QPalette::ButtonText);
+        const auto ink = isChecked() ? theme::Jade.darker(135) : option.palette.color(QPalette::ButtonText);
         painter.setPen(ink);
         const int extra = dropdown ? 13 : 0;
         const QRect caption(0, iconRect.bottom() + 3, width() - extra, metrics.height());
@@ -2449,9 +2449,10 @@ private:
         pages_->move(pagePosition);
         pages_->raise();
         if (pagePanel_ && pagePanel_->isVisible()) {
-            const int panelWidth = std::min(316, std::max(1, area.width() - 2 * pageInset));
+            const auto preferred = pagePanel_->sizeHint();
+            const int panelWidth = std::min(std::max(316, preferred.width()), std::max(1, area.width() - 2 * pageInset));
             const int room = pagePosition.y() - visibleTop.y() - 28;
-            const int panelHeight = std::min(465, std::max(150, room));
+            const int panelHeight = std::min(preferred.height(), std::max(150, room));
             const int panelX = std::max(visibleTop.x(), visibleEnd.x() - pageInset - panelWidth);
             const int panelY = std::max(visibleTop.y() + 8, pagePosition.y() - panelHeight - 9);
             pagePanel_->setGeometry(panelX, panelY, panelWidth, panelHeight);
