@@ -79,61 +79,66 @@ constexpr int MenuGap = 8;
 constexpr int ShelfBottomInset = 18;
 const QColor BlackBoard(23, 30, 33);
 const QString ShelfStyle = QStringLiteral(
-    "QFrame#shelf > QToolButton { color: #1d2a26; background: transparent;"
-        "border: 1px solid transparent; border-radius: 10px; padding: 2px; }"
-    "QFrame#shelf > QToolButton:hover { background: rgba(228,239,234,220); }"
-    "QFrame#shelf > QToolButton:checked { color: #07573e; background: rgba(214,240,226,239); "
-        "border-color: #a4ceba; font-weight: 600; }"
-    "QFrame#shelf > QToolButton:pressed { background: rgba(191,225,208,240); border-color: #9ac7b2; }"
-    "QFrame#shelf > QToolButton:disabled { color: #78847e; }"
-    "QFrame#shelf > QToolButton#shelfExit { color: #9a4851; }"
-    "QFrame#shelf > QToolButton#shelfExit:hover { background: #f8e8ea; border-color: #e4c2c6; }"
-    "QLabel#shelfGrip { color: #53635d; background: transparent; font-size: 16px; }"
-    "QFrame#shelfDivider { background: rgba(126,151,140,95); border: none; }"
+    "QFrame#shelf > QToolButton { color: #253b32; background: transparent; "
+        "border: 1px solid transparent; border-radius: 11px; padding: 2px; }"
+    "QFrame#shelf > QToolButton:hover { background: #eaf4ee; }"
+    "QFrame#shelf > QToolButton:checked { color: #07573e; background: #dbf0e6; "
+        "border-color: #afd8c3; font-weight: 600; }"
+    "QFrame#shelf > QToolButton:pressed { background: #c5e5d4; border-color: #83b69e; }"
+    "QFrame#shelf > QToolButton:disabled { color: #74837b; }"
+    "QFrame#shelf > QToolButton#shelfExit { color: #9a414d; }"
+    "QFrame#shelf > QToolButton#shelfExit:hover { background: #faedef; border-color: #e9c7cd; }"
+    "QLabel#shelfGrip { color: #e8f6ef; background: transparent; font-size: 16px; font-weight: 600; }"
+    "QFrame#shelfDivider { background: rgba(130,158,144,112); border: none; }"
     "QFrame#shelf > QToolButton::menu-indicator { image: none; }");
 const QString PageStyle = QStringLiteral(
-    "QFrame#pages, QFrame#documentBadge { background: rgba(253,255,254,218); "
-        "border: 1px solid #d7e1dc; border-radius: 13px; }"
-    "QLabel { color: #1d2a26; }"
-    "QLabel#documentGlyph, QLabel#shelfStatus { color: #07573e; background: #e6f1ec; "
-        "border-radius: 8px; font-weight: 600; }"
-    "QFrame#shelfDivider { background: #d7e1dc; border: none; }"
-    "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 2px; }"
-    "QToolButton:hover { background: #e8f2ee; border-color: #c8e1d8; }"
-    "QToolButton:pressed, QToolButton:checked { background: #dcefe5; border-color: #add2bf; }"
-    "QToolButton#appendPage { background: #dcefe6; border-color: #c4e0d4; }"
-    "QToolButton#appendPage:hover { background: #cce7dc; border-color: #9bc9ba; }");
+    "QFrame#pages, QFrame#documentBadge { background: rgba(250,253,251,233); "
+        "border: 1px solid #d2e1d8; border-radius: 13px; }"
+    "QLabel { color: #253b32; }"
+    "QLabel#documentGlyph { background: #e6f3ec; border-radius: 8px; }"
+    "QLabel#shelfStatus { color: #07573e; background: transparent; font-weight: 600; }"
+    "QFrame#shelfDivider { background: #d7e6dd; border: none; }"
+    "QToolButton { color: #253b32; background: transparent; border: 1px solid transparent; "
+        "border-radius: 8px; padding: 2px; }"
+    "QToolButton:hover { background: #ecf5ef; }"
+    "QToolButton:focus { border-color: #358666; }"
+    "QToolButton:pressed, QToolButton:checked { background: #dbf0e6; border-color: #afd8c3; }"
+    "QToolButton#appendPage { background: #e4f2ea; }"
+    "QToolButton#appendPage:hover { background: #d5ebdf; border-color: #afd8c3; }");
 const QString ToolOptionsStyle = QStringLiteral(
-    "QMenu#toolOptions { background: transparent; color: #25403b; "
-        "border: 1px solid rgba(145,177,168,205); border-radius: 16px; padding: 7px; }"
+    "QMenu#toolOptions { background: transparent; color: #253b32; font-size: 11pt; "
+        "border: 1px solid #b8cec2; border-radius: 16px; padding: 8px; }"
     "QMenu#toolOptions::item { background: transparent; padding: 7px 26px 7px 10px; margin: 0 1px; "
         "min-width: 158px; border: 1px solid transparent; border-radius: 8px; }"
-    "QMenu#toolOptions::item:selected { color: #07573e; background: rgba(219,238,228,235); border-color: #c1ddcf; }"
-    "QMenu#toolOptions::item:disabled { color: #6c7976; }"
-    "QMenu#toolOptions::separator { height: 1px; background: rgba(147,170,159,117); margin: 5px 9px; }"
-    "QFrame#inkSwatches { background: rgba(243,248,246,158); border: 1px solid rgba(181,205,192,141); border-radius: 11px; }"
+    "QMenu#toolOptions::item:selected { color: #07573e; background: #e5f2eb; border-color: #c9e3d5; }"
+    "QMenu#toolOptions::item:disabled { color: #74837b; }"
+    "QMenu#toolOptions::separator { height: 1px; background: #deebe3; margin: 5px 8px; }"
+    "QFrame#inkSwatches { background: #f1f7f3; border-radius: 10px; }"
     "QToolButton[colorSwatch=\"true\"] { background: transparent; border: 1px solid transparent; "
         "border-radius: 8px; padding: 2px; }"
-    "QToolButton[colorSwatch=\"true\"]:hover, QToolButton[colorSwatch=\"true\"]:focus "
-        "{ background: rgba(232,247,241,191); border-color: #b3d4ca; }"
-    "QToolButton[colorSwatch=\"true\"]:checked { background: rgba(255,255,255,199); border: 2px solid #58a692; }"
-    "QToolButton[colorSwatch=\"true\"]:pressed { background: #cee8de; }"
-    "QLabel#paletteLabel, QLabel#menuSection { color: #4a6157; font-weight: 600; }"
-    "QLabel#menuSection { padding: 4px 10px 2px; }"
-    "QToolButton#optionEntry { padding: 7px 27px 7px 14px; color: #25403b; "
+    "QToolButton[colorSwatch=\"true\"]:hover { background: #e4f2ea; }"
+    "QToolButton[colorSwatch=\"true\"]:focus { border-color: #358666; }"
+    "QToolButton[colorSwatch=\"true\"]:checked { background: #ffffff; border: 2px solid #318060; }"
+    "QToolButton[colorSwatch=\"true\"]:pressed { background: #c5e5d4; }"
+    "QLabel#paletteLabel, QLabel#menuSection { color: #4d6559; font-weight: 600; }"
+    "QLabel#menuSection { padding: 5px 10px 3px; font-size: 10pt; }"
+    "QToolButton#optionEntry { padding: 7px 27px 7px 14px; color: #253b32; font-size: 11pt; "
         "background: transparent; border: 1px solid transparent; border-radius: 8px; }"
-    "QToolButton#optionEntry:hover, QToolButton#optionEntry:checked, QToolButton#optionEntry:focus "
-        "{ color: #07573e; background: rgba(219,238,228,235); border-color: #c1ddcf; }"
-    "QFrame#optionPanel { background: rgba(250,253,251,196); border: 1px solid rgba(166,190,178,214); border-radius: 16px; }"
-    "QFrame#optionPanel QLabel { color: #31534b; }"
-    "QFrame#optionPanel QSpinBox, QFrame#optionPanel QToolButton { color: #25403b; padding: 4px 8px; "
-        "background: rgba(255,255,255,189); border: 1px solid #bdd8cf; border-radius: 9px; }"
-    "QFrame#optionPanel QSpinBox:focus { border-color: #68b29e; }"
-    "QFrame#optionPanel QToolButton:hover, QFrame#optionPanel QToolButton:checked "
-        "{ background: #dcefe7; border-color: #91c5b6; }"
-    "QFrame#optionPanel QSlider::groove:horizontal { background: #c7ddd6; height: 4px; border-radius: 2px; }"
-    "QFrame#optionPanel QSlider::handle:horizontal { background: #087654; border: 1px solid white; "
-        "border-radius: 7px; width: 14px; margin: -5px 0; }");
+    "QToolButton#optionEntry:hover, QToolButton#optionEntry:checked "
+        "{ color: #07573e; background: #e5f2eb; border-color: #c9e3d5; }"
+    "QToolButton#optionEntry:focus { border-color: #358666; }"
+    "QFrame#optionPanel { background: rgba(250,253,251,248); border: 1px solid #b8cec2; border-radius: 16px; }"
+    "QFrame#optionPanel QLabel { color: #344b40; font-size: 10pt; }"
+    "QFrame#optionPanel QSpinBox, QFrame#optionPanel QToolButton { color: #253b32; padding: 4px 8px; font-size: 10pt; "
+        "background: #ffffff; border: 1px solid #ccdcd3; border-radius: 9px; }"
+    "QFrame#optionPanel QToolButton:hover { background: #ecf5ef; }"
+    "QFrame#optionPanel QToolButton:checked { background: #dbf0e6; border-color: #8bbca5; }"
+    "QFrame#optionPanel QSpinBox:focus, QFrame#optionPanel QToolButton:focus { border-color: #358666; }"
+    "QFrame#optionPanel QSlider::groove:horizontal { background: #d7e6dd; height: 4px; border-radius: 2px; }"
+    "QFrame#optionPanel QSlider::sub-page:horizontal { background: #54a583; border-radius: 2px; }"
+    "QFrame#optionPanel QSlider::handle:horizontal { background: #087654; border: 2px solid #ffffff; "
+        "border-radius: 8px; width: 12px; margin: -6px 0; }"
+    "QFrame#optionPanel QSlider::handle:horizontal:focus { border-color: #b0dfca; }");
 
 enum class ToolGroup { Draw, Insert, Erase, Select, Standalone };
 enum class ShelfSymbol {
@@ -682,7 +687,7 @@ protected:
         painter.drawComplexControl(QStyle::CC_ToolButton, option);
         const QRect iconRect(4, (height() - 16) / 2, 16, 16);
         icon().paint(&painter, iconRect);
-        painter.setPen(isChecked() ? QColor(11, 90, 73) : QColor(37, 64, 59));
+        painter.setPen(isChecked() ? theme::Jade.darker(130) : theme::Ink);
         painter.drawText(rect().adjusted(31, 0, -25, 0), Qt::AlignVCenter | Qt::AlignLeft, text());
         const QPointF right(width() - 15, height() / 2.0);
         const QPointF chevron[] = {right + QPointF(-2, -3.5), right + QPointF(1.5, 0), right + QPointF(-2, 3.5)};
@@ -991,10 +996,10 @@ protected:
             background.fillRect(rect(), Qt::transparent);
             background.setRenderHint(QPainter::Antialiasing);
             background.setPen(Qt::NoPen);
-            background.setBrush(QColor(250, 253, 251, 187));
+            background.setBrush(theme::MenuSurface);
             background.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), ToolMenuRadius, ToolMenuRadius);
             background.setCompositionMode(QPainter::CompositionMode_SourceOver);
-            background.setBrush(QColor(195, 229, 216, 180));
+            background.setBrush(theme::SelectedSurface);
             for (auto *action : actions()) {
                 if (!action->isVisible() || !action->isCheckable() || !action->isChecked() || action == activeAction())
                     continue;
@@ -1006,7 +1011,7 @@ protected:
         QMenu::paintEvent(event);
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QPen(QColor(20, 104, 82), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setPen(QPen(theme::Jade, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         for (auto *action : actions()) {
             if (!action->isCheckable() || !action->isChecked() || !action->isVisible())
                 continue;
@@ -1163,6 +1168,25 @@ SideOptionsMenu::SideOptionsMenu(ShelfMenu *parent, QWidget *content)
     addAction(action);
     penPoint = createPenPoint(this, QStringLiteral("sideMenuPenPointer"));
 }
+
+class ShelfButton final : public QToolButton {
+public:
+    using QToolButton::QToolButton;
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        QToolButton::paintEvent(event);
+        if (!isChecked())
+            return;
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(theme::Jade, 2, Qt::SolidLine, Qt::RoundCap));
+        const QPointF center(width() / 2.0, height() - 3.5);
+        painter.drawLine(center - QPointF(5, 0), center + QPointF(5, 0));
+    }
+};
 
 class FloatingShelf final : public QFrame {
 public:
@@ -1325,15 +1349,15 @@ protected:
                                           : QRectF(rect()).adjusted(0.5, 0.5, -0.5, -3.5);
         const qreal radius = collapsed_ ? 13 : 17;
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(29, 42, 38, 20));
+        painter.setBrush(theme::SoftShadow);
         painter.drawRoundedRect(panel.translated(0, 2), radius, radius);
-        painter.setPen(QColor(183, 203, 194, 218));
-        painter.setBrush(QColor(252, 254, 253, 186));
+        painter.setPen(theme::SurfaceEdge);
+        painter.setBrush(theme::ShelfSurface);
         painter.drawRoundedRect(panel, radius, radius);
         if (dragHandle_ && dragHandle_->isVisible()) {
             const auto handle = QRectF(dragHandle_->geometry()).adjusted(0.5, 7.5, -0.5, -7.5);
             painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor(215, 232, 223, 196));
+            painter.setBrush(QColor(38, 94, 73));
             painter.drawRoundedRect(handle, 9, 9);
         }
     }
@@ -1909,7 +1933,7 @@ private:
         const auto metrics = frame->fontMetrics();
         const int toolWidth = std::max({59, metrics.horizontalAdvance(toolName(Tool::RectangleSelection) + QStringLiteral(" ▾")) + 12,
                                         metrics.horizontalAdvance(toolName(Tool::Lasso) + QStringLiteral(" ▾")) + 12});
-        const int tileHeight = std::max(50, metrics.height() + 30);
+        const int tileHeight = std::max(50, metrics.height() + 33);
         auto *grip = new QLabel(QStringLiteral("⠿"), frame);
         grip->setObjectName(QStringLiteral("shelfGrip"));
         grip->setAlignment(Qt::AlignCenter);
@@ -1920,7 +1944,7 @@ private:
         frame->setAccessibleName(uiText("单击收起或展开，按住拖动工具栏"));
         inputRow->addWidget(grip, 0, Qt::AlignVCenter);
         const auto addButton = [frame, metrics, tileHeight](QHBoxLayout *row, const QString &label, ShelfSymbol symbol, int width) {
-            auto *item = new QToolButton(frame);
+            auto *item = new ShelfButton(frame);
             item->setText(label);
             item->setIcon(shelfIcon(symbol));
             item->setIconSize(QSize(22, 22));
@@ -2584,11 +2608,8 @@ private:
             image.fill(Qt::transparent);
             QPainter painter(&image);
             painter.setRenderHint(QPainter::Antialiasing);
-            QLinearGradient previewFill(0, 0, 0, height);
-            previewFill.setColorAt(0, QColor(249, 255, 252));
-            previewFill.setColorAt(1, QColor(228, 243, 236, 217));
-            painter.setBrush(previewFill);
-            painter.setPen(QColor(183, 213, 203));
+            painter.setBrush(QColor(237, 246, 240));
+            painter.setPen(theme::Border);
             painter.drawRoundedRect(QRectF(0.5, 0.5, width - 1, height - 1), 11, 11);
             if (eraser) {
                 const qreal radius = 4 + (amount - 2) * 25.0 / 78;

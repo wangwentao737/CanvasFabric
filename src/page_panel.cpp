@@ -134,9 +134,14 @@ public:
         const auto row = option.rect.adjusted(2, 2, -2, -2);
         const bool selected = option.state.testFlag(QStyle::State_Selected);
         const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
-        painter->setPen(selected ? QColor(181, 216, 199) : Qt::transparent);
-        painter->setBrush(selected ? QColor(225, 242, 233) : hovered ? QColor(242, 247, 245) : Qt::transparent);
-        painter->drawRoundedRect(row, 9, 9);
+        const bool focused = option.state.testFlag(QStyle::State_HasFocus);
+        painter->setPen(focused ? theme::Jade : selected ? theme::SurfaceEdge : Qt::transparent);
+        painter->setBrush(selected ? theme::SelectedSurface : hovered ? QColor(239, 247, 242) : Qt::transparent);
+        painter->drawRoundedRect(row, 10, 10);
+        if (selected) {
+            painter->setPen(QPen(theme::Jade, 2, Qt::SolidLine, Qt::RoundCap));
+            painter->drawLine(row.left() + 3, row.center().y() - 7, row.left() + 3, row.center().y() + 7);
+        }
         const QRectF thumb(row.left() + 7, row.top() + 7, 91, row.height() - 14);
         painter->setPen(Qt::NoPen);
         painter->setBrush(QColor(236, 242, 239));
@@ -203,16 +208,18 @@ PagePanel::PagePanel(BoardCanvas &board, QWidget *parent) : QFrame(parent), boar
     setAttribute(Qt::WA_StyledBackground);
     setAttribute(Qt::WA_NativeWindow);
     setStyleSheet(QStringLiteral(
-        "QFrame#boardPagePanel { background: #fbfdfc; border: 1px solid #cadbd2; border-radius: 15px; }"
+        "QFrame#boardPagePanel { background: #fafdfb; border: 1px solid #b8cec2; border-radius: 16px; }"
         "QLabel { color: #53635d; }"
-        "QLabel#pagePanelHeading { color: #1d2a26; font-weight: 600; font-size: 17px; }"
+        "QLabel#pagePanelHeading { color: #253b32; font-weight: 600; font-size: 13pt; }"
         "QListWidget { background: transparent; border: none; outline: none; }"
-        "QPushButton { color: #1d2a26; background: #edf5f1; border: 1px solid #d4e5dc; border-radius: 7px;"
+        "QPushButton { color: #253b32; background: #edf5f0; border: 1px solid #d8e7de; border-radius: 8px;"
             "min-height: 24px; padding: 2px 7px; }"
-        "QPushButton:hover, QPushButton:focus { background: #dcefe5; border-color: #a4ceba; }"
+        "QPushButton:hover { background: #dbf0e6; border-color: #afd8c3; }"
+        "QPushButton:focus { border-color: #358666; }"
         "QPushButton:disabled { color: #8a9992; background: #f2f6f4; }"
         "QPushButton#pagePanelClose { color: #53635d; background: transparent; border-color: transparent; font-size: 17px; }"
-        "QPushButton#pagePanelClose:hover, QPushButton#pagePanelClose:focus { background: #e5f0ea; }"));
+        "QPushButton#pagePanelClose:hover { background: #e5f2eb; }"
+        "QPushButton#pagePanelClose:focus { border-color: #358666; }"));
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(11, 9, 11, 10);
     root->setSpacing(6);

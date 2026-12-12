@@ -327,11 +327,11 @@ BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
     selectionBar_->setObjectName(QStringLiteral("selectionBar"));
     selectionBar_->setAttribute(Qt::WA_StyledBackground);
     selectionBar_->setStyleSheet(QStringLiteral(
-        "QWidget#selectionBar { background: rgba(253,255,254,239); border: 1px solid #c3d6cc; border-radius: 13px; }"
-        "QPushButton { background: #edf5f1; color: #25443a; border: 1px solid #d3e4da; border-radius: 8px; "
+        "QWidget#selectionBar { background: rgba(250,253,251,248); border: 1px solid #b8cec2; border-radius: 13px; }"
+        "QPushButton { background: #edf5f0; color: #253b32; border: 1px solid #d8e7de; border-radius: 8px; "
             "min-height: 29px; padding: 2px 9px; font-weight: 600; }"
-        "QPushButton:hover, QPushButton[penHover=\"true\"] { background: #dfefe7; border-color: #9ac7b2; }"
-        "QPushButton:pressed { background: #cde7da; border-color: #71a890; }"
+        "QPushButton:hover, QPushButton[penHover=\"true\"] { background: #dbf0e6; border-color: #afd8c3; }"
+        "QPushButton:pressed { background: #c5e5d4; border-color: #83b69e; }"
         "QPushButton#selectionDelete { background: #fbf1f3; color: #922c3a; border-color: #e9cbd1; }"
         "QPushButton#selectionDelete:hover, QPushButton#selectionDelete[penHover=\"true\"] { "
             "background: #ffe0e4; border-color: #c47482; }"
@@ -2546,15 +2546,16 @@ void BoardCanvas::openTextEditor(QPointF position, QRectF region, QUuid requeste
     auto *format = new QFrame(this);
     format->setObjectName(QStringLiteral("canvasTextFormat"));
     format->setStyleSheet(QStringLiteral(
-        "QFrame#canvasTextFormat { background: rgba(253,255,254,238); border: 1px solid #c3d6cc; border-radius: 12px; }"
+        "QFrame#canvasTextFormat { background: rgba(250,253,251,248); border: 1px solid #b8cec2; border-radius: 12px; }"
         "QFrame#textFormatDivider { background: #d7e1dc; border: 0; }"
-        "QFrame#textSizePicker { background: #eef5f1; border: 1px solid #d7e1dc; border-radius: 8px; }"
+        "QFrame#textSizePicker { background: #edf5f0; border: 1px solid #d8e7de; border-radius: 8px; }"
         "QFrame#textSizePicker:hover { border-color: #a4ceba; }"
         "QLineEdit { color: #265047; background: transparent; border: none; padding: 1px 3px; font-weight: 600; }"
         "QToolButton { color: #265047; min-height: 24px; padding: 2px 5px; border-radius: 8px; "
             "background: transparent; border: 1px solid transparent; }"
         "QToolButton#textSizeToggle { border-radius: 6px; min-height: 22px; padding: 0 4px; font-size: 17px; }"
-        "QToolButton:hover { background: #e4f2eb; border-color: #c8e2d7; }"
+        "QToolButton:hover { background: #e5f2eb; }"
+        "QToolButton:focus { border-color: #358666; }"
         "QToolButton:checked { background: #dfefe7; color: #07573e; border-color: #a4ceba; }"
         "QToolButton:pressed { background: #c5e5d8; }"));
     auto *controls = new QHBoxLayout(format);
@@ -2588,9 +2589,10 @@ void BoardCanvas::openTextEditor(QPointF position, QRectF region, QUuid requeste
     auto *sizeMenu = new QFrame(this);
     sizeMenu->setObjectName(QStringLiteral("canvasTextSizeMenu"));
     sizeMenu->setStyleSheet(QStringLiteral(
-        "QFrame#canvasTextSizeMenu { background: rgba(253,255,254,236); border: 1px solid #c3d6cc; border-radius: 12px; }"
+        "QFrame#canvasTextSizeMenu { background: #fafdfb; border: 1px solid #b8cec2; border-radius: 12px; }"
         "QToolButton { min-height: 28px; min-width: 30px; border: 1px solid transparent; border-radius: 7px; color: #265047; }"
-        "QToolButton:hover, QToolButton:focus { background: #e4f2eb; border-color: #c8e2d7; }"
+        "QToolButton:hover { background: #e5f2eb; }"
+        "QToolButton:focus { border-color: #358666; }"
         "QToolButton:checked { background: #dfefe7; border-color: #a4ceba; color: #07573e; }"));
     auto *sizes = new QGridLayout(sizeMenu);
     sizes->setContentsMargins(5, 5, 5, 5);

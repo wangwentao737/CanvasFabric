@@ -66,12 +66,12 @@ public:
         }
         popup_->setAttribute(Qt::WA_StyledBackground);
         popup_->setStyleSheet(QStringLiteral(
-            "QFrame#canvasChoicePopup { background: #fbfdfc; border: 1px solid #c6d8d0; border-radius: 12px; padding: 5px; }"
-            "QListView#canvasChoices { background: #fbfdfc; color: #1d2a26; border: none; outline: none; }"
+            "QFrame#canvasChoicePopup { background: #fafdfb; border: 1px solid #b8cec2; border-radius: 12px; padding: 5px; }"
+            "QListView#canvasChoices { background: #fafdfb; color: #253b32; border: none; outline: none; }"
             "QListView#canvasChoices::item { min-height: 31px; padding: 4px 9px; margin: 1px 2px; "
                 "border: 1px solid transparent; border-radius: 9px; }"
             "QListView#canvasChoices::item:hover, QListView#canvasChoices::item:selected { "
-                "color: #07573e; background: #dfefe7; border-color: #bddcce; }"));
+                "color: #07573e; background: #dbf0e6; border-color: #afd8c3; }"));
         popup_->installEventFilter(this);
     }
 
@@ -119,29 +119,30 @@ private:
 inline void styleCanvasDialog(QDialog &dialog, QSize size = {})
 {
     dialog.setStyleSheet(QStringLiteral(
-        "QDialog { background: #f5f8f6; color: #1d2a26; }"
-        "QFrame#dialogCard { background: #ffffff; border: 1px solid #d7e1dc; border-radius: 14px; }"
-        "QLabel { color: #1d2a26; }"
-        "QLabel#dialogTitle { font-size: 23px; font-weight: 600; color: #1d2a26; }"
+        "QDialog { background: #f3f8f4; color: #253b32; }"
+        "QFrame#dialogCard { background: #ffffff; border: 1px solid #d8e7de; border-radius: 16px; }"
+        "QLabel { color: #253b32; }"
+        "QLabel#dialogTitle { font-size: 17pt; font-weight: 600; color: #253b32; }"
         "QLabel#dialogSection { font-weight: 600; color: #254137; }"
         "QLabel#dialogHint { color: #53635d; }"
-        "QPushButton, QToolButton { color: #24362f; background: #ffffff; border: 1px solid #cedbd4; border-radius: 9px; }"
+        "QPushButton, QToolButton { color: #24362f; background: #ffffff; border: 1px solid #cbdcd2; border-radius: 9px; }"
         "QPushButton { min-height: 19px; padding: 6px 13px; }"
         "QToolButton { padding: 4px; }"
-        "QPushButton:hover, QToolButton:hover { background: #eef5f1; border-color: #b0cbbd; }"
-        "QPushButton:focus, QToolButton:focus { border-color: #55a589; }"
+        "QPushButton:hover, QToolButton:hover { background: #eef5f1; border-color: #afd8c3; }"
+        "QPushButton:focus, QToolButton:focus { border-color: #358666; }"
         "QPushButton:pressed, QToolButton:pressed { background: #deeee6; }"
         "QPushButton:default { color: white; background: #087654; border-color: #087654; font-weight: 600; }"
-        "QPushButton:default:hover { background: #08674a; border-color: #08674a; }"
+        "QPushButton:default:hover { background: #096747; border-color: #096747; }"
+        "QPushButton:default:focus { border-color: #a9e2cb; }"
         "QPushButton:default:pressed { background: #07573e; }"
-        "QToolButton:checked { color: #07573e; background: #dfefe7; border-color: #bddcce; }"
+        "QToolButton:checked { color: #07573e; background: #dbf0e6; border-color: #afd8c3; }"
         "QPushButton:disabled, QToolButton:disabled { color: #61736a; background: #eaf0ed; border-color: #d7e1dc; }"
         "QToolButton#backgroundChoice { border-radius: 12px; padding: 7px; }"
         "QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { color: #25403b; background: white; "
-            "border: 1px solid #cedbd4; border-radius: 9px; padding: 6px 8px; "
-            "selection-background-color: #dfefe7; selection-color: #07573e; }"
+            "border: 1px solid #cbdcd2; border-radius: 9px; padding: 6px 8px; "
+            "selection-background-color: #dbf0e6; selection-color: #07573e; }"
         "QSpinBox QLineEdit, QDoubleSpinBox QLineEdit { border: none; background: transparent; padding: 0; }"
-        "QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: #69ad99; }"
+        "QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: #358666; }"
         "QComboBox QAbstractItemView { background: white; color: #25403b; border-radius: 11px; selection-background-color: #d9eee3; }"
         "QTreeView, QListView { background: white; alternate-background-color: #f4f9f6; color: #25403b; "
             "border: 1px solid #d1e4dc; border-radius: 11px; selection-background-color: #d9eee3; selection-color: #1a5144; }"
