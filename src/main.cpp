@@ -1638,6 +1638,8 @@ struct Shelf {
     QToolButton *redo = nullptr;
     QToolButton *fileButton = nullptr;
     QAction *capacity = nullptr;
+    QAction *recoveryStatus = nullptr;
+    QAction *retryRecovery = nullptr;
     ShelfMenu *settings = nullptr;
     QVBoxLayout *screens = nullptr;
 };
@@ -1860,6 +1862,23 @@ public:
                     project.recovery.synchronize(*surface);
         });
         recoveryTimer_.start();
+        recoveryStatusTimer_.setInterval(750);
+        connect(&recoveryStatusTimer_, &QTimer::timeout, this, [this] {
+            if (savingProject_)
+                return;
+            bool refresh = false;
+            for (auto &[surface, project] : projects_) {
+                if (project.recovery.poll()) {
+                    refresh = true;
+                    if (automaticRecovery_ && project.recovery.lastError().isEmpty()
+                        && project.recovery.savedRevision() != surface->revision())
+                        project.recovery.synchronize(*surface);
+                }
+            }
+            if (refresh)
+                updateControls();
+        });
+        recoveryStatusTimer_.start();
         refreshScreens();
         applyBrush();
         updateControls();
@@ -2276,6 +2295,18 @@ private:
         shelf.capacity = files->addAction(QString{});
         shelf.capacity->setEnabled(false);
         shelf.capacity->setVisible(false);
+        shelf.recoveryStatus = files->addAction(QString{});
+        shelf.recoveryStatus->setEnabled(false);
+        shelf.retryRecovery = files->addAction(shelfIcon(ShelfSymbol::Save), uiText("立即重试"), this, [this] {
+            if (savingProject_)
+                return;
+            canvas().finishTextEdit();
+            projects_.at(&canvas()).recovery.synchronize(canvas(), false, true);
+            updateControls();
+        });
+        shelf.retryRecovery->setVisible(false);
+        shelf.recoveryStatus->setVisible(false);
+        connect(files, &QMenu::aboutToShow, this, [this] { updateRecoveryStatus(); });
         files->addAction(shelfIcon(ShelfSymbol::Folder), uiText("打开工程…"), this, [this] { openProject(); });
         files->addAction(shelfIcon(ShelfSymbol::Save), uiText("保存工程"), this, [this] { saveProject(); });
         files->addAction(shelfIcon(ShelfSymbol::SaveAs), uiText("工程另存为…"), this, [this] { saveProject(true); });
@@ -2402,6 +2433,28 @@ private:
         surface->penFromToolbar(translated);
     }
 
+    void updateRecoveryStatus()
+    {
+        auto &shelf = onDesktop_ ? desktopShelf_ : boardShelf_;
+        const auto &recovery = projects_.at(&canvas()).recovery;
+        const auto &failure = recovery.lastError();
+        QString state;
+        if (recovery.writing())
+            state = uiText("正在写入恢复副本…");
+        else if (!failure.isEmpty())
+            state = uiText("恢复失败：%1").arg(failure.left(42));
+        if (automaticRecovery_ && recovery.lastSuccess().isValid()) {
+            if (!state.isEmpty())
+                state += u'\n';
+            state += uiText("最近恢复副本 %1").arg(recovery.lastSuccess().toString(QStringLiteral("MM-dd HH:mm:ss")));
+        }
+        shelf.recoveryStatus->setVisible(!state.isEmpty());
+        shelf.recoveryStatus->setText(state);
+        shelf.recoveryStatus->setToolTip(failure);
+        shelf.retryRecovery->setVisible(!failure.isEmpty());
+        shelf.retryRecovery->setEnabled(!recovery.writing() && !savingProject_);
+    }
+
     void updateControls()
     {
         updateAnnotationDeleteHotkey();
@@ -2451,13 +2504,18 @@ private:
             }
         }
         const auto available = MaximumFileBytes - canvas().estimatedBytes();
-        const bool warn = available < MaximumFileBytes / 5;
-        shelf.capacity->setVisible(warn);
-        const auto warning = warn ? (available <= 0 ? uiText("可能已超限，请分段保存")
+        const auto &recovery = projects_.at(&canvas()).recovery;
+        const bool failed = !recovery.lastError().isEmpty();
+        const bool capacityWarning = available < MaximumFileBytes / 5;
+        const bool warn = capacityWarning || failed;
+        shelf.capacity->setVisible(capacityWarning);
+        if (shelf.fileButton->menu()->isVisible())
+            updateRecoveryStatus();
+        const auto warning = capacityWarning ? (available <= 0 ? uiText("可能已超限，请分段保存")
             : uiText("预计剩余 %1 MiB，可分段保存").arg(available / 1048576.0, 0, 'f', 1)) : QString{};
         if (shelf.capacity->text() != warning)
             shelf.capacity->setText(warning);
-        shelf.fileButton->setToolTip(warning);
+        shelf.fileButton->setToolTip(failed ? recovery.lastError() : warning);
         const auto fileSymbol = warn ? ShelfSymbol::SaveAs : ShelfSymbol::File;
         if (shelf.fileButton->property("capacityWarning").toBool() != warn) {
             shelf.fileButton->setProperty("capacityWarning", warn);
@@ -2492,7 +2550,7 @@ private:
             const auto &path = projects_.at(board_).path;
             auto title = path.isEmpty() ? uiText("未命名白板") : QFileInfo(path).completeBaseName();
             if (warn)
-                title = warning + QStringLiteral("  ") + title;
+                title = (failed ? uiText("恢复副本写入失败") : warning) + QStringLiteral("  ") + title;
             if (modified)
                 title += QStringLiteral(" *");
             const auto visibleTitle = documentTitle_->fontMetrics().elidedText(title, Qt::ElideMiddle, 240);
@@ -3046,6 +3104,7 @@ private:
         ProjectSaveProgress progress(activeWindow());
         QFutureWatcher<ProjectSaveResult> job;
         connect(&job, &QFutureWatcher<ProjectSaveResult>::finished, &progress, &QDialog::accept);
+        const auto writtenRevision = surface.revision();
         auto write = QtConcurrent::run([path, document = surface.document(), recovery = project.recovery]() mutable {
             QString error;
             if (saveBoard(path, document, error))
@@ -3062,6 +3121,12 @@ private:
         }
         project.path = path;
         project.recovery = std::move(result.recovery);
+        if (surface.revision() != writtenRevision) {
+            if (automaticRecovery_)
+                project.recovery.synchronize(surface, false, true);
+            QMessageBox::warning(activeWindow(), uiText("保存工程"), uiText("保存期间内容已更新，请再次保存。"));
+            return false;
+        }
         surface.markSaved();
         return true;
     }
@@ -3489,6 +3554,7 @@ private:
     std::map<BoardCanvas *, CanvasProject> projects_;
     QDir recoveryDirectory_;
     QTimer recoveryTimer_;
+    QTimer recoveryStatusTimer_;
     std::unique_ptr<FloatingShelf> floating_;
     Shelf boardShelf_;
     Shelf desktopShelf_;

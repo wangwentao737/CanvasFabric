@@ -29,6 +29,58 @@ void writeFile(const QString &path, const QByteArray &bytes)
 
 class BoardEditingTest {
 public:
+    static void recoveryFailures(PenInput &input, const QString &folder)
+    {
+        for (bool desktop : {false, true}) {
+            BoardCanvas board(input, nullptr, desktop);
+            BoardDocument doc;
+            if (desktop)
+                doc.pages.first().background = Qt::transparent;
+            board.setDocument(doc, false);
+            ProjectRecovery snapshots;
+            const auto root = folder + (desktop ? "/overlay" : "/board");
+            snapshots.setFolder(root);
+            CHECK(snapshots.synchronize(board, true));
+            CHECK(snapshots.lastSuccess().isValid() && snapshots.savedRevision() == board.revision());
+            auto previous = snapshots.savedRevision();
+            const auto marker = root + "/active.txt";
+            const auto name = readFile(marker);
+            const auto originalTime = snapshots.lastSuccess();
+            const auto blocked = root + "/blocked";
+            writeFile(blocked, "not a directory");
+            snapshots.setFolder(blocked);
+            board.setDocument(doc, false);
+            CHECK(!snapshots.synchronize(board, true));
+            CHECK(!snapshots.lastError().isEmpty() && snapshots.lastSuccess() == originalTime);
+            CHECK(!snapshots.synchronize(board) && !snapshots.writing());
+            CHECK(readFile(marker) == name && snapshots.savedRevision() == previous);
+            snapshots.setFolder(root);
+            CHECK(!snapshots.synchronize(board, false, true) && snapshots.writing());
+            const auto inFlight = board.revision();
+            doc.pages.first().name = QStringLiteral("latest");
+            board.setDocument(doc, false);
+            QElapsedTimer timeout;
+            timeout.start();
+            while (!snapshots.poll() && timeout.elapsed() < 5000)
+                QThread::msleep(5);
+            CHECK(!snapshots.writing() && snapshots.savedRevision() == inFlight);
+            CHECK(snapshots.synchronize(board, true));
+            CHECK(snapshots.lastError().isEmpty() && snapshots.savedRevision() == board.revision());
+            BoardCanvas restored(input, nullptr, desktop);
+            ProjectRecovery fresh;
+            fresh.setFolder(root);
+            CHECK(fresh.restore(restored, desktop) && restored.page().name == "latest");
+            for (int index = 0; index < 12; ++index) {
+                doc.pages.first().name = QString::number(index);
+                board.setDocument(doc, false);
+                CHECK(snapshots.synchronize(board, true));
+            }
+            CHECK(QDir(root).entryList({"backup-*.canvasfabric"}, QDir::Files).size() == 10);
+            CHECK(fresh.restore(restored, desktop) && restored.page().name == "11");
+            CHECK(snapshots.remove() && !QFile::exists(marker));
+        }
+    }
+
     static void capacity(PenInput &input, const QString &folder, const QString &sample)
     {
         BoardDocument data;
@@ -66,6 +118,14 @@ public:
             const auto copy = openBoard(path, error);
             CHECK(copy && copy->pages.first().objects.last().text.size() == (delta < 0 ? 4000 : 4001));
             qInfo() << "capacity delta" << delta << "saved" << saved;
+        }
+        {
+            BoardCanvas full(input);
+            full.setDocument(data, false);
+            ProjectRecovery failed;
+            failed.setFolder(folder + "/oversized");
+            CHECK(!failed.synchronize(full, true) && !failed.lastError().isEmpty());
+            CHECK(!failed.lastSuccess().isValid() && !failed.savedRevision());
         }
         const auto parts = saveBoardParts(folder, data, error);
         CHECK(!parts.isEmpty());
@@ -168,6 +228,7 @@ int main(int argc, char **argv)
     canvasfabric::PenInput input;
     if (argc == 3 && QByteArray(argv[1]) == "--capacity")
         canvasfabric::BoardEditingTest::capacity(input, dir.path(), app.arguments().last());
+    canvasfabric::BoardEditingTest::recoveryFailures(input, dir.path());
     canvasfabric::BoardEditingTest::shrinking(input, dir.filePath("shrink.canvasfabric"));
     return 0;
 }

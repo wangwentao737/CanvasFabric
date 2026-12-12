@@ -1,5 +1,6 @@
 #include "project_recovery.h"
 #include "board_canvas.h"
+#include "ui_language.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -59,27 +60,28 @@ QString launcherDirectory()
     return launcher.baseName().startsWith(u"CanvasFabric", Qt::CaseInsensitive) ? launcher.absolutePath() : QString{};
 }
 
-bool writeSnapshot(const QDir &folder, const BoardDocument &document)
+// Return an empty error only after both the file and its active index are durable.
+QString writeSnapshot(const QDir &folder, const BoardDocument &document)
 {
     if (!QDir().mkpath(folder.absolutePath()))
-        return false;
+        return uiText("无法创建恢复目录。");
     const auto stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
     const auto name = SnapshotPrefix + stamp + u'-' + QUuid::createUuid().toString(QUuid::WithoutBraces) + SnapshotSuffix;
     QString error;
     if (!saveBoard(folder.filePath(name), document, error))
-        return false;
+        return error.isEmpty() ? uiText("无法写入恢复副本。") : error;
     QSaveFile marker(folder.filePath(ActiveFile));
     const auto contents = name.toUtf8();
     if (!marker.open(QIODevice::WriteOnly) || marker.write(contents) != contents.size() || !marker.commit()) {
         QFile::remove(folder.filePath(name));
-        return false;
+        return marker.errorString().isEmpty() ? uiText("无法更新恢复索引。") : marker.errorString();
     }
     int kept = 1;
     for (const auto &entry : folder.entryList({SnapshotPrefix + u'*' + SnapshotSuffix}, QDir::Files, QDir::Time)) {
         if (entry != name && isSnapshotName(entry) && ++kept > MaximumRecoveryCopies)
             QFile::remove(folder.filePath(entry));
     }
-    return true;
+    return {};
 }
 
 } // namespace
@@ -130,6 +132,8 @@ bool ProjectRecovery::restore(BoardCanvas &canvas, bool annotation)
         return false;
     canvas.setDocument(std::move(*document), false);
     savedRevision_ = canvas.revision();
+    lastSuccess_ = QFileInfo(path).lastModified();
+    error_.clear();
     return true;
 }
 
@@ -139,22 +143,41 @@ bool ProjectRecovery::collectWrite(bool wait)
         return true;
     if (!wait && !write_.isFinished())
         return false;
-    const bool saved = write_.result();
+    error_ = write_.result();
     write_ = {};
-    if (saved)
-        savedRevision_ = writingRevision_;
-    return saved;
+    if (!error_.isEmpty()) {
+        nextRetry_ = QDateTime::currentDateTime().addSecs(30);
+        return false;
+    }
+    savedRevision_ = writingRevision_;
+    lastSuccess_ = QDateTime::currentDateTime();
+    nextRetry_ = {};
+    return true;
 }
 
-bool ProjectRecovery::synchronize(BoardCanvas &canvas, bool wait)
+bool ProjectRecovery::poll()
+{
+    if (!writing() || !write_.isFinished())
+        return false;
+    collectWrite(false);
+    return true;
+}
+
+bool ProjectRecovery::synchronize(BoardCanvas &canvas, bool wait, bool retry)
 {
     collectWrite(wait);
-    if (write_.isValid())
+    if (writing())
         return false;
     if (!canvas.modified())
-        return !savedRevision_ || remove();
-    if (savedRevision_ == canvas.revision())
+        return (!savedRevision_ && error_.isEmpty()) || remove();
+    if (savedRevision_ == canvas.revision()) {
+        error_.clear();
         return true;
+    }
+    if (!retry && !wait && !error_.isEmpty()
+        && (QDateTime::currentDateTime() < nextRetry_
+            || (error_ == uiText("工程超过 64 MiB。") && writingRevision_ == canvas.revision())))
+        return false;
     writingRevision_ = canvas.revision();
     write_ = QtConcurrent::run([folder = QDir(folder_), document = canvas.document()] {
         return writeSnapshot(folder, document);
@@ -166,9 +189,15 @@ bool ProjectRecovery::remove()
 {
     collectWrite(true);
     const auto marker = QDir(folder_).filePath(ActiveFile);
-    if (QFile::exists(marker) && !QFile::remove(marker))
+    QFile index(marker);
+    if (index.exists() && !index.remove()) {
+        error_ = index.errorString();
         return false;
+    }
     savedRevision_.reset();
+    lastSuccess_ = {};
+    nextRetry_ = {};
+    error_.clear();
     return true;
 }
 
