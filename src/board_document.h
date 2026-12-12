@@ -21,6 +21,7 @@ inline constexpr qreal MinimumBoardDimension = 0.001;
 inline constexpr qreal MaximumCoordinate = 10'000'000;
 inline constexpr qsizetype MaximumBoardTextLength = 4096;
 inline constexpr qsizetype MaximumBoardPageName = 80;
+inline constexpr qsizetype MaximumFileBytes = 64 * 1024 * 1024;
 inline constexpr qint64 MaximumBoardImagePixels = 64 * 1024 * 1024;
 inline constexpr int MaximumBoardImageSide = 4096;
 inline constexpr qreal BoardTextBoxPadding = 6;
@@ -84,7 +85,8 @@ public:
     const BoardDocument &document() const;
     void reset(BoardDocument document, bool saved = true);
     quint64 revision() const { return current_.number; }
-    void commit(BoardDocument document);
+    void commit(BoardDocument document, int appendedPage = -1);
+    qint64 estimatedBytes() const { return current_.bytes; }
     void resizePage(QUuid pageId, QSizeF size);
     bool undo();
     bool redo();
@@ -97,6 +99,7 @@ private:
     struct Revision {
         BoardDocument document;
         quint64 number = 0;
+        qint64 bytes = 0;
     };
 
     QList<Revision> undo_;
@@ -118,6 +121,7 @@ bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qre
                     QList<QRectF> *changedBounds = nullptr, BoardGeometryCache *geometry = nullptr);
 
 bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error);
+QString saveBoardParts(const QString &parentFolder, const BoardDocument &document, QString &error);
 bool boardFitsStorage(const BoardDocument &document, QString &error);
 std::optional<BoardDocument> openBoard(const QString &fileName, QString &error, bool *repaired = nullptr);
 bool sameProjectPath(const QString &a, const QString &b);

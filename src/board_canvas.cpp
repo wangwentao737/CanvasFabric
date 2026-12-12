@@ -602,21 +602,30 @@ void BoardCanvas::appendPage()
     insertPages({std::move(newPage)});
 }
 
-void BoardCanvas::insertPages(QList<BoardPage> pages)
+bool BoardCanvas::insertPages(QList<BoardPage> pages, QString *error)
 {
     if (desktop_ || pages.isEmpty())
-        return;
+        return false;
     finishTextEdit();
+    auto document = history_.document();
+    int index = pageIndex_ + 1;
+    for (auto &newPage : pages)
+        document.pages.insert(index++, std::move(newPage));
+    QString reason;
+    if (!boardFitsStorage(document, reason)) {
+        if (error)
+            *error = reason;
+        else
+            QToolTip::showText(mapToGlobal(rect().center()), reason, this);
+        return false;
+    }
     cancel();
     clearLaserStrokes();
     clearSelection();
-    auto document = history_.document();
     ++pageIndex_;
-    int index = pageIndex_;
-    for (auto &newPage : pages)
-        document.pages.insert(index++, std::move(newPage));
     history_.commit(std::move(document));
     resetView();
+    return true;
 }
 
 bool BoardCanvas::moveAnnotationsToBoard(const QList<BoardCanvas *> &sources, QString &error)
@@ -643,12 +652,8 @@ bool BoardCanvas::moveAnnotationsToBoard(const QList<BoardCanvas *> &sources, QS
     if (pages.isEmpty())
         return false;
 
-    auto candidate = document();
-    candidate.pages.append(pages);
-    if (!boardFitsStorage(candidate, error))
+    if (!insertPages(std::move(pages), &error))
         return false;
-
-    insertPages(std::move(pages));
     for (auto *source : sources)
         source->clearPage();
     return true;
@@ -663,14 +668,7 @@ bool BoardCanvas::duplicatePage(QString &error)
     duplicate.id = QUuid::createUuid();
     for (auto &object : duplicate.objects)
         object.id = QUuid::createUuid();
-    if (boardImagePixels(duplicate.objects) > 0) {
-        auto candidate = document();
-        candidate.pages.append(duplicate);
-        if (!boardFitsStorage(candidate, error))
-            return false;
-    }
-    insertPages({std::move(duplicate)});
-    return true;
+    return insertPages({std::move(duplicate)}, &error);
 }
 
 void BoardCanvas::movePage(int from, int to)
@@ -806,9 +804,10 @@ bool BoardCanvas::pasteSelection(std::optional<QPointF> target)
     if (!copies || copies->isEmpty()) {
         const auto center = target.value_or(rect().center());
         if (auto image = clipboardImage(*mime); !image.isNull()) {
-            if (insertImage(std::move(image), center))
+            QString reason;
+            if (insertImage(std::move(image), center, &reason))
                 return true;
-            showMessage(uiText("工程中的图片已达到容量上限。"));
+            showMessage(reason);
             return false;
         }
         if (!mime->hasText())
@@ -842,15 +841,22 @@ bool BoardCanvas::pasteSelection(std::optional<QPointF> target)
     finishTextEdit();
     cancel();
     const QPointF offset = target ? modelPosition(*target) - objectBounds(*copies).center() : QPointF(24, 24);
-    clearSelection();
+    QSet<QUuid> pasted;
     auto document = history_.document();
     auto &objects = document.pages[pageIndex_].objects;
     for (auto &copy : *copies) {
         copy.id = QUuid::createUuid();
         copy.transform(1, {}, offset);
-        selection_.insert(copy.id);
+        pasted.insert(copy.id);
         objects.append(std::move(copy));
     }
+    QString reason;
+    if (!boardFitsStorage(document, reason)) {
+        showMessage(reason);
+        return false;
+    }
+    clearSelection();
+    selection_ = std::move(pasted);
     commit(std::move(document));
     return true;
 }
@@ -863,17 +869,19 @@ qint64 BoardCanvas::availableImagePixels() const
     return available;
 }
 
-bool BoardCanvas::insertImage(QImage image, std::optional<QPointF> target)
+bool BoardCanvas::insertImage(QImage image, std::optional<QPointF> target, QString *error)
 {
     if (image.width() > MaximumBoardImageSide || image.height() > MaximumBoardImageSide) {
         const auto size = image.size().scaled(MaximumBoardImageSide, MaximumBoardImageSide, Qt::KeepAspectRatio);
         image = image.scaled(size.expandedTo(QSize(1, 1)), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     }
-    if (image.isNull() || qint64(image.width()) * image.height() > availableImagePixels())
+    if (image.isNull() || qint64(image.width()) * image.height() > availableImagePixels()) {
+        if (error)
+            *error = uiText("工程中的图片已达到容量上限。");
         return false;
+    }
     finishTextEdit();
     cancel();
-    clearSelection();
     const auto viewport = transform().inverted().mapRect(QRectF(rect()));
     const auto limit = viewport.size() * 0.65;
     QSizeF size = image.size();
@@ -886,9 +894,17 @@ bool BoardCanvas::insertImage(QImage image, std::optional<QPointF> target)
     object.kind = ObjectKind::Image;
     object.image = std::move(image);
     object.points = {{position, {}}, {position + QPointF(size.width(), size.height()), {}}};
-    selection_.insert(object.id);
+    const auto inserted = object.id;
     auto document = history_.document();
     document.pages[pageIndex_].objects.append(std::move(object));
+    QString reason;
+    if (!boardFitsStorage(document, reason)) {
+        if (error)
+            *error = reason;
+        return false;
+    }
+    clearSelection();
+    selection_.insert(inserted);
     commit(std::move(document));
     return true;
 }
@@ -2492,7 +2508,7 @@ void BoardCanvas::finish(QPointF local, bool includeEndpoint)
         const auto inkBounds = gesture.strokeChunks.isEmpty() ? gesture.drawing.approximateBounds()
                                                              : gesture.strokeBounds;
         const QRegion dirty(inkLayerView_.mapRect(inkBounds).adjusted(-2, -2, 2, 2).toAlignedRect());
-        commit(std::move(document), keepDrawLayer, dirty);
+        commit(std::move(document), keepDrawLayer, dirty, true);
     } else if (gesture.action == Action::Erase) {
         if (gesture.eraseChanged) {
             const bool keepLayer = inkLayerMatches() && eraseLayerMatches(gesture);
@@ -3097,12 +3113,12 @@ const BoardObject *BoardCanvas::objectAt(QPointF position)
     return nullptr;
 }
 
-void BoardCanvas::commit(BoardDocument document, bool keepInkLayer, const QRegion &dirty)
+void BoardCanvas::commit(BoardDocument document, bool keepInkLayer, const QRegion &dirty, bool appended)
 {
     if (!keepInkLayer)
         inkLayer_ = {};
     movePreview_.reset();
-    history_.commit(std::move(document));
+    history_.commit(std::move(document), appended ? pageIndex_ : -1);
     announce(keepInkLayer ? dirty : QRegion{});
     requestMovePreview();
 }

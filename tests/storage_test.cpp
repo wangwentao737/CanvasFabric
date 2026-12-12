@@ -29,6 +29,77 @@ void writeFile(const QString &path, const QByteArray &bytes)
 
 class BoardEditingTest {
 public:
+    static void capacity(PenInput &input, const QString &folder, const QString &sample)
+    {
+        BoardDocument data;
+        auto &objects = data.pages[0].objects;
+        QString error;
+        const auto path = folder + "/capacity.canvasfabric";
+        BoardObject text;
+        text.kind = ObjectKind::Text;
+        text.points = {{{0, 0}, {}}};
+        text.text = QString(4000, 'a');
+        objects.append(text);
+        CHECK(saveBoard(path, data, error));
+        const auto baseSize = QFileInfo(path).size();
+        text.id = QUuid::createUuid();
+        objects.append(text);
+        CHECK(saveBoard(path, data, error));
+        const auto step = QFileInfo(path).size() - baseSize;
+        qint64 actual = baseSize + step;
+        while (actual < MaximumFileBytes + 10) {
+            text.id = QUuid::createUuid();
+            objects.append(text);
+            actual += step;
+        }
+        for (int i = 0; actual > MaximumFileBytes - 1; ++i) {
+            auto &value = objects[i].text;
+            const auto reduce = std::min<qint64>(value.size() - 1, actual - MaximumFileBytes + 1);
+            value.chop(reduce);
+            actual -= reduce;
+        }
+        for (int delta : {-1, 0, 1}) {
+            if (delta != -1)
+                objects.last().text.append('b');
+            const bool saved = saveBoard(path, data, error);
+            CHECK(saved == (delta <= 0));
+            const auto copy = openBoard(path, error);
+            CHECK(copy && copy->pages.first().objects.last().text.size() == (delta < 0 ? 4000 : 4001));
+            qInfo() << "capacity delta" << delta << "saved" << saved;
+        }
+        const auto parts = saveBoardParts(folder, data, error);
+        CHECK(!parts.isEmpty());
+        qsizetype count = 0;
+        const auto files = QDir(parts).entryList(QDir::Files);
+        CHECK(files.size() == 2);
+        for (const auto &file : files) {
+            const auto piece = openBoard(QDir(parts).filePath(file), error);
+            CHECK(piece);
+            for (const auto &object : piece->pages.first().objects)
+                CHECK(object.id == objects.at(count++).id);
+        }
+        CHECK(count == objects.size());
+        auto original = openBoard(sample, error);
+        CHECK(original);
+        BoardCanvas board(input);
+        board.setDocument(*original);
+        for (int i = 0; i < 4; ++i) {
+            board.setPageIndex(0);
+            CHECK(board.duplicatePage(error));
+        }
+        board.setPageIndex(0);
+        auto revision = board.revision();
+        CHECK(!board.duplicatePage(error) && !error.isEmpty());
+        CHECK(board.revision() == revision && board.pageIndex() == 0 && board.document().pages.size() == 9);
+        CHECK(saveBoard(path, board.document(), error));
+        ProjectRecovery recovery;
+        recovery.setFolder(folder + "/recovery");
+        CHECK(recovery.synchronize(board, true));
+        BoardCanvas restored(input);
+        CHECK(recovery.restore(restored, false) && restored.document().pages.size() == 9);
+        qInfo() << "PASS parts reopened in order, tenth page rejected without changing history, nine pages restored";
+    }
+
     static void shrinking(PenInput &input, const QString &path)
     {
         BoardCanvas board(input);
@@ -95,6 +166,8 @@ int main(int argc, char **argv)
     QTemporaryDir dir;
     CHECK(dir.isValid());
     canvasfabric::PenInput input;
+    if (argc == 3 && QByteArray(argv[1]) == "--capacity")
+        canvasfabric::BoardEditingTest::capacity(input, dir.path(), app.arguments().last());
     canvasfabric::BoardEditingTest::shrinking(input, dir.filePath("shrink.canvasfabric"));
     return 0;
 }

@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
+#include <QTemporaryDir>
 #include <QFontMetricsF>
 #include <QFuture>
 #include <QImageReader>
@@ -37,7 +38,6 @@ namespace {
 
 constexpr int FormatVersion = 1;
 constexpr int ImageFormatVersion = 2;
-constexpr qsizetype MaximumFileBytes = 64 * 1024 * 1024;
 constexpr qsizetype MinimumCompressionBytes = 32 * 1024;
 constexpr QByteArrayView CompressedProjectMagic("CanvasFabric\x1a");
 constexpr char CompressedProjectVersion = 1;
@@ -753,17 +753,45 @@ bool BoardHistory::canRedo() const { return !redo_.isEmpty(); }
 bool BoardHistory::modified() const { return current_.number != saved_; }
 void BoardHistory::markSaved() { saved_ = current_.number; }
 
+// This estimate drives the early warning only. Bulk operations use the exact encoder.
+static qint64 estimatedObjectBytes(const BoardObject &o)
+{
+    qint64 bytes = 180 + o.points.size() * (o.points.isEmpty() || !o.points.front().pressure ? 38 : 54);
+    if (o.kind == ObjectKind::Image) {
+        const auto encoded = cachedImage(o.image.cacheKey(), true);
+        bytes += encoded.base64.isEmpty() ? o.image.sizeInBytes() : encoded.base64.size();
+    } else if (o.kind == ObjectKind::Text) {
+        bytes += 112 + o.text.toUtf8().size();
+    }
+    return bytes;
+}
+
+static qint64 estimatedDocumentBytes(const BoardDocument &doc)
+{
+    qint64 bytes = 48;
+    for (const auto &page : doc.pages) {
+        bytes += 120 + page.name.toUtf8().size();
+        for (const auto &object : page.objects)
+            bytes += estimatedObjectBytes(object);
+    }
+    return bytes;
+}
+
 void BoardHistory::reset(BoardDocument document, bool saved)
 {
     undo_.clear();
     redo_.clear();
-    current_ = {std::move(document), ++revision_};
+    const auto bytes = estimatedDocumentBytes(document);
+    current_ = {std::move(document), ++revision_, bytes};
     saved_ = saved ? current_.number : 0;
 }
 
-void BoardHistory::commit(BoardDocument document)
+void BoardHistory::commit(BoardDocument document, int appendedPage)
 {
-    undo_.append(std::exchange(current_, {std::move(document), ++revision_}));
+    const auto bytes = appendedPage >= 0
+        ? current_.bytes + estimatedObjectBytes(document.pages.at(appendedPage).objects.constLast())
+        : estimatedDocumentBytes(document);
+    undo_.append(std::exchange(current_, {std::move(document), ++revision_, bytes}));
     redo_.clear();
     if (undo_.size() > MaximumHistory)
         undo_.removeFirst();
@@ -1092,6 +1120,48 @@ bool saveBoard(const QString &fileName, const BoardDocument &document, QString &
         return false;
     }
     return true;
+}
+
+QString saveBoardParts(const QString &parentFolder, const BoardDocument &document, QString &error)
+{
+    QTemporaryDir folder(QDir(parentFolder).filePath(QStringLiteral("CanvasFabric-XXXXXX")));
+    if (!folder.isValid()) {
+        error = folder.errorString();
+        return {};
+    }
+    int part = 0;
+    for (const auto &page : document.pages) {
+        QList<BoardPage> pending{page};
+        while (!pending.isEmpty()) {
+            auto current = pending.takeLast();
+            BoardDocument chunk{{current}};
+            const auto name = QStringLiteral("part-%1.canvasfabric").arg(part + 1, 4, 10, QLatin1Char('0'));
+            if (saveBoard(folder.filePath(name), chunk, error)) {
+                ++part;
+                continue;
+            }
+            if (error != uiText("工程超过 64 MiB。") && error != uiText("工程中的图片已达到容量上限。"))
+                return {};
+            // Split in drawing order. Each part retains the original page coordinates.
+            auto tail = current;
+            if (current.objects.size() > 1) {
+                const auto mid = current.objects.size() / 2;
+                tail.objects = current.objects.sliced(mid);
+                current.objects = current.objects.first(mid);
+            } else if (current.objects.size() == 1 && current.objects.first().kind == ObjectKind::Stroke
+                       && current.objects.first().points.size() > 2) {
+                const auto mid = current.objects.first().points.size() / 2;
+                tail.objects.first().points = current.objects.first().points.sliced(mid);
+                current.objects.first().points.resize(mid + 1);
+            } else {
+                return {};
+            }
+            pending.append(std::move(tail));
+            pending.append(std::move(current));
+        }
+    }
+    folder.setAutoRemove(false);
+    return folder.path();
 }
 
 bool sameProjectPath(const QString &a, const QString &b)

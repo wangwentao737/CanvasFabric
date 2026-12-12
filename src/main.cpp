@@ -1636,6 +1636,8 @@ struct Shelf {
     QAction *automatic = nullptr;
     QToolButton *undo = nullptr;
     QToolButton *redo = nullptr;
+    QToolButton *fileButton = nullptr;
+    QAction *capacity = nullptr;
     ShelfMenu *settings = nullptr;
     QVBoxLayout *screens = nullptr;
 };
@@ -2268,11 +2270,16 @@ private:
         connect(shelf.undo, &QToolButton::clicked, this, [this] { canvas().undo(); });
         connect(shelf.redo, &QToolButton::clicked, this, [this] { canvas().redo(); });
         addShelfDivider(*actions, frame, 28);
-        auto *files = instantMenu(actionButton(uiText("文件 ▾"), ShelfSymbol::File));
+        shelf.fileButton = actionButton(uiText("文件 ▾"), ShelfSymbol::File);
+        auto *files = instantMenu(shelf.fileButton);
         addMenuSection(*files, uiText("工程"));
+        shelf.capacity = files->addAction(QString{});
+        shelf.capacity->setEnabled(false);
+        shelf.capacity->setVisible(false);
         files->addAction(shelfIcon(ShelfSymbol::Folder), uiText("打开工程…"), this, [this] { openProject(); });
         files->addAction(shelfIcon(ShelfSymbol::Save), uiText("保存工程"), this, [this] { saveProject(); });
         files->addAction(shelfIcon(ShelfSymbol::SaveAs), uiText("工程另存为…"), this, [this] { saveProject(true); });
+        files->addAction(shelfIcon(ShelfSymbol::SaveAs), uiText("分段保存工程…"), this, [this] { saveParts(); });
         if (desktop) {
             auto *transfer = files->addAction(shelfIcon(ShelfSymbol::Board), uiText("将全部批注移到白板"), this, [this] {
                 QTimer::singleShot(0, this, [this] { moveAnnotationsToWhiteboard(); });
@@ -2443,6 +2450,20 @@ private:
                 button->setAccessibleName(toolName(preset.tool));
             }
         }
+        const auto available = MaximumFileBytes - canvas().estimatedBytes();
+        const bool warn = available < MaximumFileBytes / 5;
+        shelf.capacity->setVisible(warn);
+        const auto warning = warn ? (available <= 0 ? uiText("可能已超限，请分段保存")
+            : uiText("预计剩余 %1 MiB，可分段保存").arg(available / 1048576.0, 0, 'f', 1)) : QString{};
+        if (shelf.capacity->text() != warning)
+            shelf.capacity->setText(warning);
+        shelf.fileButton->setToolTip(warning);
+        const auto fileSymbol = warn ? ShelfSymbol::SaveAs : ShelfSymbol::File;
+        if (shelf.fileButton->property("capacityWarning").toBool() != warn) {
+            shelf.fileButton->setProperty("capacityWarning", warn);
+            shelf.fileButton->setIcon(shelfIcon(fileSymbol));
+            shelf.fileButton->setStyleSheet(warn ? QStringLiteral("QToolButton { background:#fff0c9; color:#82460b; }") : QString{});
+        }
         shelf.erase->setChecked(toolGroup(selected) == ToolGroup::Erase);
         updateToolButton(shelf.select, ToolGroup::Select);
         const bool laser = selected == Tool::Laser;
@@ -2470,6 +2491,8 @@ private:
             setWindowModified(modified);
             const auto &path = projects_.at(board_).path;
             auto title = path.isEmpty() ? uiText("未命名白板") : QFileInfo(path).completeBaseName();
+            if (warn)
+                title = warning + QStringLiteral("  ") + title;
             if (modified)
                 title += QStringLiteral(" *");
             const auto visibleTitle = documentTitle_->fontMetrics().elidedText(title, Qt::ElideMiddle, 240);
@@ -2967,6 +2990,29 @@ private:
         return result == QMessageBox::Discard || (result == QMessageBox::Save && saveProject(surface, project, false));
     }
 
+    void saveParts()
+    {
+        if (savingProject_)
+            return;
+        const QScopedValueRollback saving(savingProject_, true);
+        const auto pause = pauseAnnotationForDialog();
+        canvas().finishTextEdit();
+        const auto folder = QFileDialog::getExistingDirectory(activeWindow(), uiText("分段保存工程…"));
+        if (folder.isEmpty())
+            return;
+        ProjectSaveProgress progress(activeWindow());
+        QFutureWatcher<QString> job;
+        connect(&job, &QFutureWatcher<QString>::finished, &progress, &QDialog::accept);
+        job.setFuture(QtConcurrent::run([folder, document = canvas().document()] {
+            QString error;
+            const auto output = saveBoardParts(folder, document, error);
+            return output.isEmpty() ? error : uiText("已按板页分段保存到 %1。当前工程仍保留编辑状态。").arg(QDir::toNativeSeparators(output));
+        }));
+        if (!job.isFinished())
+            progress.exec();
+        QMessageBox::information(activeWindow(), uiText("分段保存工程…"), job.result());
+    }
+
     bool saveProject(bool rename = false)
     {
         auto &surface = canvas();
@@ -3087,8 +3133,9 @@ private:
 
     bool insertImageObject(QImage image, const QString &errorTitle)
     {
-        if (!canvas().insertImage(std::move(image))) {
-            QMessageBox::warning(activeWindow(), errorTitle, uiText("工程中的图片已达到容量上限。"));
+        QString reason;
+        if (!canvas().insertImage(std::move(image), {}, &reason)) {
+            QMessageBox::warning(activeWindow(), errorTitle, reason);
             return false;
         }
         chooseTool(onDesktop_ ? selectionTool_ : Tool::Cursor);
@@ -3110,9 +3157,11 @@ private:
         auto selection = choosePdfPages(activeWindow(), path, std::move(project));
         if (target != &canvas() || target->revision() != revision)
             return;
-        if (!selection.pages.isEmpty())
-            target->insertPages(std::move(selection.pages));
-        else if (!selection.image.isNull())
+        if (!selection.pages.isEmpty()) {
+            QString reason;
+            if (!target->insertPages(std::move(selection.pages), &reason))
+                QMessageBox::warning(activeWindow(), uiText("无法插入 PDF"), reason);
+        } else if (!selection.image.isNull())
             insertImageObject(std::move(selection.image), uiText("无法插入 PDF"));
     }
 

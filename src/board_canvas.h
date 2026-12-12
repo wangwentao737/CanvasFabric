@@ -82,7 +82,8 @@ public:
     void setBackground(const QColor &color);
     void setPageIndex(int index);
     void appendPage();
-    void insertPages(QList<BoardPage> pages);
+    bool insertPages(QList<BoardPage> pages, QString *error = nullptr);
+    qint64 estimatedBytes() const { return history_.estimatedBytes(); }
     bool moveAnnotationsToBoard(const QList<BoardCanvas *> &sources, QString &error);
     bool duplicatePage(QString &error);
     void movePage(int from, int to);
@@ -96,7 +97,7 @@ public:
     void saveSelection();
     bool canPaste() const;
     bool pasteSelection(std::optional<QPointF> target = {});
-    bool insertImage(QImage image, std::optional<QPointF> target = {});
+    bool insertImage(QImage image, std::optional<QPointF> target = {}, QString *error = nullptr);
     void deleteSelection();
     struct SelectionStyle {
         QColor color; // Invalid for a mixed selection.
@@ -266,7 +267,7 @@ private:
     const BoardObject *singleSelectedObject() const;
     void reorderSelection(bool front);
     qint64 availableImagePixels() const;
-    void commit(BoardDocument document, bool keepInkLayer = false, const QRegion &dirty = {});
+    void commit(BoardDocument document, bool keepInkLayer = false, const QRegion &dirty = {}, bool appended = false);
     void afterRevision(const QUuid &visiblePage, int fallback);
     QRectF erase(QPointF from, QPointF to);
     bool inkLayerMatches() const;
