@@ -29,6 +29,7 @@
 #include <compressapi.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -269,11 +270,14 @@ std::optional<QJsonArray> writeObjects(const QList<BoardObject> &objects, int &v
     QJsonArray output;
     for (const auto &object : objects) {
         QJsonArray points;
-        for (const auto &point : object.points) {
-            QJsonArray values{point.position.x(), point.position.y()};
-            if (point.pressure)
-                values.append(*point.pressure);
-            points.append(values);
+        // Clipboard payloads include the points here. Files stream them after metadata.
+        if (!images) {
+            for (const auto &point : object.points) {
+                QJsonArray values{point.position.x(), point.position.y()};
+                if (point.pressure)
+                    values.append(*point.pressure);
+                points.append(values);
+            }
         }
         QJsonObject node{
             {QStringLiteral("id"), object.id.toString(QUuid::WithoutBraces)},
@@ -1000,7 +1004,7 @@ struct SerializedBoard {
     bool reusedLoadedImages = false;
 };
 
-static SerializedBoard serializeBoard(const BoardDocument &document, QString &error, bool reuseLoaded)
+static SerializedBoard serializeMetadata(const BoardDocument &document, QString &error, bool reuseLoaded)
 {
     qint64 remainingPixels = MaximumBoardImagePixels;
     for (const auto &page : document.pages) {
@@ -1035,6 +1039,68 @@ static SerializedBoard serializeBoard(const BoardDocument &document, QString &er
         {QStringLiteral("version"), version},
         {QStringLiteral("pages"), pages}
     }).toJson(QJsonDocument::Compact), images.reusedLoaded()};
+}
+
+static void appendSamples(QByteArray &output, const QList<InkPoint> &points)
+{
+    // Each finite double needs at most 24 ASCII characters in shortest general format.
+    char chunk[16384];
+    char *cursor = chunk;
+    const auto number = [&](double value) {
+        cursor = std::to_chars(cursor, std::end(chunk), value, std::chars_format::general).ptr;
+    };
+    bool first = true;
+    for (const auto &point : points) {
+        if (std::end(chunk) - cursor < 96) {
+            output.append(chunk, cursor - chunk);
+            if (output.size() > MaximumFileBytes)
+                return;
+            cursor = chunk;
+        }
+        if (!first)
+            *cursor++ = ',';
+        first = false;
+        *cursor++ = '[';
+        number(point.position.x());
+        *cursor++ = ',';
+        number(point.position.y());
+        if (point.pressure) {
+            *cursor++ = ',';
+            number(*point.pressure);
+        }
+        *cursor++ = ']';
+    }
+    output.append(chunk, cursor - chunk);
+}
+
+static SerializedBoard serializeBoard(const BoardDocument &document, QString &error, bool reuseLoaded)
+{
+    auto meta = serializeMetadata(document, error, reuseLoaded);
+    if (meta.contents.isEmpty() || meta.contents.size() > MaximumFileBytes)
+        return meta;
+    const auto &json = meta.contents;
+    // Compact JSON escapes literal quotes inside text, so only a real key matches.
+    constexpr QByteArrayView emptyPoints("\"points\":[]");
+    QByteArray out;
+    out.reserve(std::min<qint64>(MaximumFileBytes, estimatedDocumentBytes(document)));
+    qsizetype offset = 0;
+    for (const auto &page : document.pages) {
+        for (const auto &object : page.objects) {
+            const auto field = json.indexOf(emptyPoints, offset);
+            if (field < 0) {
+                error = uiText("板页或对象数据不完整。");
+                return {};
+            }
+            const auto end = field + emptyPoints.size() - 1;
+            out.append(json.constData() + offset, end - offset);
+            appendSamples(out, object.points);
+            if (out.size() > MaximumFileBytes)
+                return {std::move(out), meta.reusedLoadedImages};
+            offset = end;
+        }
+    }
+    out.append(json.constData() + offset, json.size() - offset);
+    return {std::move(out), meta.reusedLoadedImages};
 }
 
 static bool validDocument(const BoardDocument &document)

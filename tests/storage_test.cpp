@@ -81,6 +81,34 @@ public:
         }
     }
 
+    static void precision(const QString &path)
+    {
+        BoardDocument doc;
+        auto &page = doc.pages.first();
+        page.background = Qt::transparent;
+        page.name = QStringLiteral("测试 \"points\":[]");
+        BoardObject text;
+        text.kind = ObjectKind::Text;
+        text.text = QStringLiteral("literal \"points\":[]\n\\test & 中文");
+        text.points = {{{0, 0}, {}}};
+        BoardObject ink;
+        ink.points = {{{MaximumCoordinate, -MaximumCoordinate}, {}},
+                      {{std::nextafter(1., 2.), 1.234567890123456e-20}, 0.},
+                      {{-0.001234567890123456, 0.7}, std::nextafter(1., 0.)}};
+        page.objects = {text, ink};
+        QString error;
+        CHECK(saveBoard(path, doc, error));
+        auto loaded = openBoard(path, error);
+        CHECK(loaded && loaded->pages.first().name == page.name);
+        const auto &copy = loaded->pages.first().objects;
+        CHECK(copy[0].text == text.text && copy[1].points.size() == ink.points.size());
+        for (int i = 0; i < ink.points.size(); ++i) {
+            CHECK(copy[1].points[i].position.x() == ink.points[i].position.x());
+            CHECK(copy[1].points[i].position.y() == ink.points[i].position.y());
+            CHECK(copy[1].points[i].pressure == ink.points[i].pressure);
+        }
+    }
+
     static void capacity(PenInput &input, const QString &folder, const QString &sample)
     {
         BoardDocument data;
@@ -228,6 +256,7 @@ int main(int argc, char **argv)
     canvasfabric::PenInput input;
     if (argc == 3 && QByteArray(argv[1]) == "--capacity")
         canvasfabric::BoardEditingTest::capacity(input, dir.path(), app.arguments().last());
+    canvasfabric::BoardEditingTest::precision(dir.filePath("numbers.canvasfabric"));
     canvasfabric::BoardEditingTest::recoveryFailures(input, dir.path());
     canvasfabric::BoardEditingTest::shrinking(input, dir.filePath("shrink.canvasfabric"));
     return 0;
