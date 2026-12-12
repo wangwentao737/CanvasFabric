@@ -120,9 +120,9 @@ bool eraseObjects(QList<BoardObject> &objects, QPointF from, QPointF to, qreal r
 bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qreal radius,
                     QList<QRectF> *changedBounds = nullptr, BoardGeometryCache *geometry = nullptr);
 
-enum class ProjectFormat { Compatible, Compact };
+enum class ProjectFormat { Standard, Compact, LegacyJson };
 bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error,
-               ProjectFormat format = ProjectFormat::Compatible);
+               ProjectFormat format = ProjectFormat::Standard);
 QString saveBoardParts(const QString &parentFolder, const BoardDocument &document, QString &error);
 bool boardFitsStorage(const BoardDocument &document, QString &error);
 std::optional<BoardDocument> openBoard(const QString &fileName, QString &error, bool *repaired = nullptr,

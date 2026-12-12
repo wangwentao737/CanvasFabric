@@ -17,7 +17,7 @@ QString projectRecoveryDirectory();
 
 class ProjectRecovery {
 public:
-    ProjectFormat format = ProjectFormat::Compatible;
+    ProjectFormat format = ProjectFormat::Standard;
     void setFolder(QString path) { folder_ = std::move(path); }
     const QString &folder() const { return folder_; }
     bool isSnapshot(const QString &path) const;

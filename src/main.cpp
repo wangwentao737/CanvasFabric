@@ -3091,12 +3091,16 @@ private:
             const auto title = rename ? uiText("工程另存为") : uiText("保存工程");
             const auto suggested = path.isEmpty() ? (&surface == board_ ? QStringLiteral("CanvasFabric.canvasfabric")
                 : QStringLiteral("CanvasFabric-Annotations.canvasfabric")) : path;
-            const auto compatible = uiText("兼容工程 (*.canvasfabric)");
+            const auto standard = uiText("标准工程 (*.canvasfabric)");
             const auto compact = uiText("紧凑工程（仅新版） (*.canvasfabric)");
-            auto filter = format == ProjectFormat::Compact ? compact : compatible;
-            path = chooseCanvasFile(activeWindow(), title, suggested, compatible + QStringLiteral(";;") + compact,
+            const auto legacy = uiText("兼容工程（v0.3.6，未压缩） (*.canvasfabric)");
+            auto filter = format == ProjectFormat::Compact ? compact
+                        : format == ProjectFormat::LegacyJson ? legacy : standard;
+            path = chooseCanvasFile(activeWindow(), title, suggested,
+                                    QStringList{standard, compact, legacy}.join(QStringLiteral(";;")),
                                     QFileDialog::AcceptSave, QStringLiteral("canvasfabric"), &filter);
-            format = filter == compact ? ProjectFormat::Compact : ProjectFormat::Compatible;
+            format = filter == compact ? ProjectFormat::Compact
+                   : filter == legacy ? ProjectFormat::LegacyJson : ProjectFormat::Standard;
         }
         if (path.isEmpty())
             return false;

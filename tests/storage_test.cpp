@@ -133,6 +133,27 @@ public:
         exportPdfDialog(nullptr, {{a}, {b}, {c}}, 0);
     }
 
+    static void legacyExport(const QString &path)
+    {
+        BoardDocument doc;
+        BoardObject ink;
+        for (int i = 0; i < 10000; ++i)
+            ink.points.append({QPointF(i % 100, 42), 0.25});
+        doc.pages.first().objects.append(ink);
+        QString error;
+        CHECK(saveBoard(path, doc, error, ProjectFormat::Compact));
+        auto loaded = openBoard(path, error);
+        CHECK(loaded && saveBoard(path, *loaded, error, ProjectFormat::LegacyJson));
+        const auto plain = readFile(path);
+        CHECK(plain.size() > 32768 && plain.startsWith('{'));
+        ProjectFormat format = ProjectFormat::Standard;
+        loaded = openBoard(path, error, nullptr, &format);
+        CHECK(loaded && format == ProjectFormat::LegacyJson);
+        CHECK(saveBoard(path, *loaded, error, format) && readFile(path) == plain);
+        CHECK(saveBoard(path, *loaded, error) && readFile(path).size() < plain.size());
+        CHECK(openBoard(path, error, nullptr, &format) && format == ProjectFormat::Standard);
+    }
+
     static void precision(const QString &path)
     {
         BoardDocument doc;
@@ -161,7 +182,7 @@ public:
         const auto compatible = readFile(path);
         CHECK(saveBoard(path, doc, error, ProjectFormat::Compact));
         const auto compact = readFile(path);
-        ProjectFormat format = ProjectFormat::Compatible;
+        ProjectFormat format = ProjectFormat::Standard;
         loaded = openBoard(path, error, nullptr, &format);
         CHECK(loaded && format == ProjectFormat::Compact && loaded->pages.first().background.alpha() == 0);
         CHECK(saveBoard(path, *loaded, error) && readFile(path) == compatible);
@@ -333,6 +354,7 @@ int main(int argc, char **argv)
     canvasfabric::BoardEditingTest::exportOptions();
     if (argc == 3 && QByteArray(argv[1]) == "--capacity")
         canvasfabric::BoardEditingTest::capacity(input, dir.path(), app.arguments().last());
+    canvasfabric::BoardEditingTest::legacyExport(dir.filePath("legacy.canvasfabric"));
     canvasfabric::BoardEditingTest::precision(dir.filePath("numbers.canvasfabric"));
     canvasfabric::BoardEditingTest::recoveryFailures(input, dir.path());
     canvasfabric::BoardEditingTest::shrinking(input, dir.filePath("shrink.canvasfabric"));

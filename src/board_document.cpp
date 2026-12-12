@@ -1128,7 +1128,7 @@ static SerializedBoard compactBoard(const BoardDocument &document, QString &erro
     }
     const auto size = 8 + meta.contents.size() + 4 * count + BytesPerSample * total;
     if (size > MaximumFileBytes) {
-        error = uiText("紧凑工程展开后超过 64 MiB，请另存为兼容工程或分段保存。");
+        error = uiText("紧凑工程展开后超过 64 MiB，请另存为标准工程或分段保存。");
         return {{}, meta.reusedLoadedImages};
     }
     QByteArray raw(size, Qt::Uninitialized);
@@ -1299,11 +1299,11 @@ bool saveBoard(const QString &fileName, const BoardDocument &document, QString &
     auto contents = boardFileContents(document, error, compact);
     if (contents.isEmpty())
         return false;
-    if (auto compressed = compressProject(contents, compact);
+    if (auto compressed = format == ProjectFormat::LegacyJson ? QByteArray{} : compressProject(contents, compact);
         !compressed.isEmpty() && compressed.size() <= MaximumFileBytes) {
         contents = std::move(compressed);
     } else if (compact) {
-        error = uiText("紧凑工程压缩失败，请另存为兼容工程或分段保存。");
+        error = uiText("紧凑工程压缩失败，请另存为标准工程或分段保存。");
         return false;
     }
     QSaveFile file(fileName);
@@ -1381,7 +1381,8 @@ std::optional<BoardDocument> openBoard(const QString &fileName, QString &error, 
         return std::nullopt;
     }
     bool compact = false;
-    if (QByteArrayView(contents).startsWith(CompressedProjectMagic)) {
+    const bool compressed = QByteArrayView(contents).startsWith(CompressedProjectMagic);
+    if (compressed) {
         compact = contents.size() > CompressedProjectMagic.size()
             && contents.at(CompressedProjectMagic.size()) == CompactVersion;
         contents = decompressProject(contents, error);
@@ -1427,7 +1428,8 @@ std::optional<BoardDocument> openBoard(const QString &fileName, QString &error, 
     if (!reader.counts.isEmpty() || reader.offset * BytesPerSample != reader.planes.size())
         return std::nullopt;
     if (format)
-        *format = compact ? ProjectFormat::Compact : ProjectFormat::Compatible;
+        *format = compact ? ProjectFormat::Compact
+                          : compressed ? ProjectFormat::Standard : ProjectFormat::LegacyJson;
     error.clear();
     return document;
 }
