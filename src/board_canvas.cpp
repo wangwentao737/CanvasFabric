@@ -385,7 +385,7 @@ BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
     };
     button(SelectionCommand::Copy, uiText("复制"), [this] { saveSelection(); });
     button(SelectionCommand::Paste, uiText("粘贴"), [this] { pasteSelection(); });
-    selectionColor_ = button(SelectionCommand::Color, uiText("改色"), {});
+    selectionColor_ = button(SelectionCommand::Color, uiText("样式"), {});
     selectionColor_->setObjectName(QStringLiteral("selectionColor"));
     selectionEditText_ = button(SelectionCommand::Text, uiText("编辑文本"), [this] {
         if (const auto *object = singleSelectedObject(); object && object->kind == ObjectKind::Text)

@@ -278,7 +278,7 @@ QString uiText(const char *source)
         {QStringLiteral("复制"), QStringLiteral("Copy")},
         {QStringLiteral("粘贴"), QStringLiteral("Paste")},
         {QStringLiteral("删除"), QStringLiteral("Delete")},
-        {QStringLiteral("改色"), QStringLiteral("Color")},
+        {QStringLiteral("样式"), QStringLiteral("Style")},
         {QStringLiteral("选区颜色"), QStringLiteral("Selection color")},
         {QStringLiteral("笔尖待测"), QStringLiteral("Waiting for pen")},
         {QStringLiteral("压感有效"), QStringLiteral("Pressure active")},
