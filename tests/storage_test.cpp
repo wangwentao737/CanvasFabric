@@ -3,6 +3,15 @@
 #include "../src/project_recovery.h"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDialog>
+#include <QLineEdit>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QTimer>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QTest>
@@ -81,6 +90,47 @@ public:
             CHECK(fresh.restore(restored, desktop) && restored.page().name == "11");
             CHECK(snapshots.remove() && !QFile::exists(marker));
         }
+    }
+
+    static void exportOptions()
+    {
+        BoardPage a, b, c;
+        b.size.transpose();
+        c.background = Qt::cyan;
+        QTimer::singleShot(0, [] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            CHECK(dialog);
+            auto *save = dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save);
+            auto *mode = dialog->findChild<QComboBox *>("pdfExportMode");
+            auto *ranges = dialog->findChild<QLineEdit *>("pdfExportRanges");
+            auto *page = dialog->findChild<QSpinBox *>("pdfExportPreviewPage");
+            auto *dpi = dialog->findChild<QComboBox *>("pdfExportDpi");
+            auto *vector = dialog->findChild<QCheckBox *>("pdfExportVectorInk");
+            auto *progress = dialog->findChild<QProgressBar *>("pdfExportProgress");
+            CHECK(mode && ranges && page && dpi && vector && progress && progress->maximum() == 100);
+            mode->setCurrentIndex(1);
+            page->setValue(2);
+            const auto portrait = dialog->grab().toImage();
+            page->setValue(1);
+            dialog->grab();
+            page->setValue(2);
+            CHECK(dialog->grab().size() == portrait.size());
+            mode->setCurrentIndex(2);
+            mode->setCurrentIndex(3);
+            ranges->setText("1,4");
+            CHECK(!save->isEnabled());
+            ranges->setText("3,1-1");
+            CHECK(save->isEnabled() && page->maximum() == 2 && page->value() == 1);
+            dpi->setEditText("2401");
+            CHECK(!save->isEnabled());
+            vector->setChecked(true);
+            CHECK(save->isEnabled() && dpi->isHidden());
+            vector->setChecked(false);
+            dpi->setEditText("2400");
+            CHECK(save->isEnabled() && !dpi->isHidden());
+            dialog->reject();
+        });
+        exportPdfDialog(nullptr, {{a}, {b}, {c}}, 0);
     }
 
     static void precision(const QString &path)
@@ -280,6 +330,7 @@ int main(int argc, char **argv)
     QTemporaryDir dir;
     CHECK(dir.isValid());
     canvasfabric::PenInput input;
+    canvasfabric::BoardEditingTest::exportOptions();
     if (argc == 3 && QByteArray(argv[1]) == "--capacity")
         canvasfabric::BoardEditingTest::capacity(input, dir.path(), app.arguments().last());
     canvasfabric::BoardEditingTest::precision(dir.filePath("numbers.canvasfabric"));

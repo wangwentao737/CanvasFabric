@@ -5,7 +5,9 @@
 #include "ui_theme.h"
 
 #include <QBitArray>
+#include <QCache>
 #include <QCheckBox>
+#include <QMutex>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -36,6 +38,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <memory>
 
 namespace canvasfabric {
 namespace {
@@ -86,17 +89,17 @@ QRectF cropFor(const ExportTile &tile)
     return tile.desktop && !tile.screen.isNull() ? QRectF(QPointF(), tile.page.size) : pageBounds(tile.page);
 }
 
-Sheet compose(const QList<ExportTile> &tiles)
+Sheet compose(const QList<ExportTile> &tiles, QList<QRectF> crops = {})
 {
     Sheet best;
     QSizeF largest(1, 1);
-    QList<QRectF> crops;
-    crops.reserve(tiles.size());
-    for (const auto &tile : tiles) {
-        const auto crop = cropFor(tile);
-        largest = largest.expandedTo(crop.size());
-        crops.append(crop);
+    if (crops.isEmpty()) {
+        crops.reserve(tiles.size());
+        for (const auto &tile : tiles)
+            crops.append(cropFor(tile));
     }
+    for (const auto &crop : std::as_const(crops))
+        largest = largest.expandedTo(crop.size());
     int columns = 1;
     int rows = 1;
     const int total = static_cast<int>(tiles.size());
@@ -134,6 +137,58 @@ Sheet compose(const QList<ExportTile> &tiles)
     }
     return best;
 }
+
+// A cache belongs to one immutable export snapshot. Each page ID identifies
+// its geometry for that lifetime. Capturing the desktop changes the crop.
+class SheetCache {
+public:
+    Sheet get(const QList<ExportTile> &tiles)
+    {
+        QList<QUuid> ids;
+        for (const auto &tile : tiles)
+            ids.append(tile.page.id);
+        const Key key{ids, tiles.first().desktop && !tiles.first().screen.isNull()};
+        {
+            QMutexLocker lock(&mutex_);
+            const auto found = sheets_.constFind(key);
+            if (found != sheets_.cend())
+                return found.value();
+        }
+        // Do not hold the lock while computing outlines in the estimate worker.
+        QList<QRectF> crops;
+        if (tiles.size() > 1)
+            for (const auto &tile : tiles)
+                crops.append(get({tile}).crops.first());
+        auto sheet = compose(tiles, std::move(crops));
+        QMutexLocker lock(&mutex_);
+        sheets_.insert(key, sheet);
+        return sheet;
+    }
+
+private:
+    using Key = QPair<QList<QUuid>, bool>;
+    QMutex mutex_;
+    QHash<Key, Sheet> sheets_;
+};
+
+struct PdfProgress {
+    QPromise<QString> *task = nullptr;
+    qreal total = 0;
+    qreal done = 0;
+    int last = 0;
+
+    void advance(qreal units)
+    {
+        if (!task)
+            return;
+        done += units;
+        const auto percent = std::min(97, int(97 * done / total));
+        if (percent > last) {
+            last = percent;
+            task->setProgressValue(percent);
+        }
+    }
+};
 
 qsizetype endOfStrokeRun(const QList<BoardObject> &objects, qsizetype first, qsizetype &cost)
 {
@@ -256,10 +311,12 @@ struct InkJob {
     InkRaster plan;
     InkBand band;
     qsizetype first, end;
+    qreal work;
     QFuture<QImage> result;
 };
 
-void drawTileContent(QPainter &painter, const ExportTile &tile, const QRectF &crop, int inkDpi)
+void drawTileContent(QPainter &painter, const ExportTile &tile, const QRectF &crop, int inkDpi,
+                     PdfProgress *progress)
 {
     if (!tile.screen.isNull())
         painter.drawImage(QRectF(QPointF(), tile.page.size), tile.screen);
@@ -267,12 +324,13 @@ void drawTileContent(QPainter &painter, const ExportTile &tile, const QRectF &cr
         painter.fillRect(crop, tile.desktop ? tile.inkBackground : tile.page.background);
     const auto &objects = tile.page.objects;
     if (!inkDpi) {
-        if (dynamic_cast<QPdfWriter *>(painter.device())) {
+        if (progress) {
             for (const auto &object : objects) {
                 if (object.kind == ObjectKind::Stroke)
                     painter.fillPath(pdfInkOutline(object.points, object.brush), object.color);
                 else
                     paintObject(painter, object);
+                progress->advance(1);
             }
         } else {
             paintObjects(painter, objects);
@@ -294,8 +352,10 @@ void drawTileContent(QPainter &painter, const ExportTile &tile, const QRectF &cr
     };
     qsizetype painted = 0;
     const auto paintUntil = [&](qsizetype end) {
-        while (painted < end)
+        while (painted < end) {
             paintObject(painter, objects.at(painted++));
+            progress->advance(1);
+        }
     };
     const auto submit = [&] {
         const auto job = pending.takeFirst();
@@ -314,6 +374,7 @@ void drawTileContent(QPainter &painter, const ExportTile &tile, const QRectF &cr
             painter.drawImage(job.plan.area(job.band.pixels), image);
         }
         painter.restore();
+        progress->advance(job.work);
     };
     const auto flush = [&] {
         while (!pending.isEmpty())
@@ -333,7 +394,7 @@ void drawTileContent(QPainter &painter, const ExportTile &tile, const QRectF &cr
                     // At most two 8 Mi-pixel buffers (64 MiB total) in flight.
                     if (pending.size() == 2)
                         submit();
-                    InkJob job{plan, band, first, end, {}};
+                    InkJob job{plan, band, first, end, qreal(end - first) / bands.size(), {}};
                     if (parallel && qint64(plan.pixels.width()) * plan.pixels.height() <= 32LL * MaxInkBandPixels)
                         job.result = QtConcurrent::run(&pool, render, plan, band, first);
                     pending.append(std::move(job));
@@ -416,7 +477,7 @@ qreal estimatedInkBytes(const QList<BoardObject> &objects, qsizetype first, cons
 }
 
 qint64 estimatedPdfBytes(const QList<ExportTile> &tiles, bool paged, bool vectorInk, int dpi,
-                         const QPromise<qint64> &task)
+                         const QPromise<qint64> &task, SheetCache &cache)
 {
     qreal bytes = 1800;
     QSet<qint64> images;
@@ -430,7 +491,7 @@ qint64 estimatedPdfBytes(const QList<ExportTile> &tiles, bool paged, bool vector
         if (task.isCanceled())
             return;
         bytes += 600;
-        const auto sheet = compose(sheetTiles);
+        const auto sheet = cache.get(sheetTiles);
         const bool compact = !vectorInk && densePdfSheet(sheetTiles);
         for (qsizetype index = 0; index < sheetTiles.size(); ++index) {
             const auto &tile = sheetTiles.at(index);
@@ -477,7 +538,8 @@ qint64 estimatedPdfBytes(const QList<ExportTile> &tiles, bool paged, bool vector
     return qRound64(bytes);
 }
 
-void drawTile(QPainter &painter, const ExportTile &tile, const QRectF &crop, const QRectF &target, int inkDpi)
+void drawTile(QPainter &painter, const ExportTile &tile, const QRectF &crop, const QRectF &target, int inkDpi,
+              PdfProgress *progress = nullptr)
 {
     const qreal scale = std::min(target.width() / crop.width(), target.height() / crop.height());
     const QSizeF content = crop.size() * scale;
@@ -487,12 +549,14 @@ void drawTile(QPainter &painter, const ExportTile &tile, const QRectF &crop, con
     painter.translate(placement.topLeft());
     painter.scale(scale, scale);
     painter.translate(-crop.topLeft());
-    drawTileContent(painter, tile, crop, inkDpi);
+    drawTileContent(painter, tile, crop, inkDpi, progress);
+    if (progress)
+        progress->advance(1);
     painter.restore();
 }
 
 void drawContent(QPainter &painter, const QRectF &target, const Sheet &sheet, const QList<ExportTile> &tiles,
-                 int inkDpi = 0)
+                 int inkDpi = 0, PdfProgress *progress = nullptr)
 {
     painter.save();
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
@@ -500,13 +564,22 @@ void drawContent(QPainter &painter, const QRectF &target, const Sheet &sheet, co
     const auto usable = sheet.usable();
     painter.scale(target.width() / usable.width(), target.height() / usable.height());
     for (qsizetype i = 0; i < tiles.size(); ++i)
-        drawTile(painter, tiles.at(i), sheet.crops.at(i), sheet.cells.at(i), inkDpi);
+        drawTile(painter, tiles.at(i), sheet.crops.at(i), sheet.cells.at(i), inkDpi, progress);
     painter.restore();
 }
 
 bool writePdf(const QString &fileName, const QList<ExportTile> &tiles, bool paged, QString &error,
-              bool vectorInk, int dpi)
+              bool vectorInk, int dpi, SheetCache *cache = nullptr, QPromise<QString> *task = nullptr)
 {
+    PdfProgress progress{task};
+    if (task) {
+        // Qt coalesces intermediate updates. Mark the end of drawing as the
+        // range maximum so even a fast export reports the file-writing stage.
+        // Only the finished handler may advance the UI to 100 after commit.
+        task->setProgressRange(0, 98);
+        for (const auto &tile : tiles)
+            progress.total += 1 + tile.page.objects.size();
+    }
     if (tiles.isEmpty()) {
         error = uiText("没有要导出的板页。");
         return false;
@@ -531,24 +604,26 @@ bool writePdf(const QString &fileName, const QList<ExportTile> &tiles, bool page
                 QMarginsF(MarginMm, MarginMm, MarginMm, MarginMm), QPageLayout::Millimeter));
         };
         auto sheetTiles = paged ? QList<ExportTile>{tiles.first()} : tiles;
-        auto sheet = compose(sheetTiles);
+        auto sheet = cache ? cache->get(sheetTiles) : compose(sheetTiles);
         if (layout(sheet)) {
             QPainter painter(&writer);
             if (painter.isActive()) {
                 painter.setRenderHint(QPainter::LosslessImageRendering);
                 drawContent(painter, QRectF(0, 0, writer.width(), writer.height()), sheet, sheetTiles,
-                            !vectorInk && densePdfSheet(sheetTiles) ? dpi : 0);
+                            !vectorInk && densePdfSheet(sheetTiles) ? dpi : 0, &progress);
                 bool complete = true;
                 for (qsizetype index = 1; paged && index < tiles.size(); ++index) {
                     sheetTiles = {tiles.at(index)};
-                    sheet = compose(sheetTiles);
+                    sheet = cache ? cache->get(sheetTiles) : compose(sheetTiles);
                     if (!layout(sheet) || !writer.newPage()) {
                         complete = false;
                         break;
                     }
                     drawContent(painter, QRectF(0, 0, writer.width(), writer.height()), sheet, sheetTiles,
-                                !vectorInk && densePdfSheet(sheetTiles) ? dpi : 0);
+                                !vectorInk && densePdfSheet(sheetTiles) ? dpi : 0, &progress);
                 }
+                if (task && complete)
+                    task->setProgressValue(98);
                 painted = painter.end() && complete;
             }
         }
@@ -591,10 +666,34 @@ protected:
         const QRectF paper(QPointF((width() - size.width()) / 2, (height() - size.height()) / 2), size);
         theme::drawPreviewPaper(painter, paper);
         const qreal margin = MarginMm * scale;
-        drawContent(painter, paper.adjusted(margin, margin, -margin, -margin), sheet_, tiles_);
+        const auto target = paper.adjusted(margin, margin, -margin, -margin);
+        const qreal dpr = devicePixelRatioF();
+        const auto pixels = (target.size() * dpr).toSize();
+        const auto &first = tiles_.first();
+        // Preview uses vector ink, so changing the output DPI never invalidates it.
+        // The only multi-page preview is the full snapshot collage.
+        const auto key = QStringLiteral("%1/%2/%3/%4/%5/%6")
+            .arg(first.page.id.toString()).arg(tiles_.size()).arg(first.screen.cacheKey())
+            .arg(first.inkBackground.rgba()).arg(pixels.width()).arg(pixels.height());
+        if (const auto *cached = thumbnails_.object(key)) {
+            painter.drawImage(target, *cached);
+            return;
+        }
+        QImage image(pixels, QImage::Format_ARGB32_Premultiplied);
+        if (image.isNull()) {
+            drawContent(painter, target, sheet_, tiles_);
+            return;
+        }
+        image.fill(Qt::transparent);
+        QPainter thumbnail(&image);
+        drawContent(thumbnail, image.rect(), sheet_, tiles_);
+        thumbnail.end();
+        painter.drawImage(target, image);
+        thumbnails_.insert(key, new QImage(image), image.sizeInBytes());
     }
 
 private:
+    QCache<QString, QImage> thumbnails_{24 * 1024 * 1024};
     Sheet sheet_;
     QList<ExportTile> tiles_;
 };
@@ -661,7 +760,7 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     progressLayout->setContentsMargins(0, 0, 0, 0);
     auto *progress = new QProgressBar(progressRow);
     progress->setObjectName(QStringLiteral("pdfExportProgress"));
-    progress->setRange(0, 0);
+    progress->setRange(0, 100);
     progress->setTextVisible(false);
     progress->setFixedHeight(14);
     auto *progressLabel = new QLabel(uiText("正在导出 PDF…"), progressRow);
@@ -783,6 +882,7 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     options->addWidget(estimated);
     options->addStretch();
 
+    auto cache = std::make_shared<SheetCache>();
     QImage backdrop;
     QList<ExportTile> output;
     const auto mode = [desktop, range] {
@@ -827,9 +927,9 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
             return;
         estimating = true;
         activeEstimateRevision = estimateRevision;
-        estimateJob.setFuture(QtConcurrent::run([tiles = output, paged = usingPages(), vector = vectorInk->isChecked(),
+        estimateJob.setFuture(QtConcurrent::run([cache, tiles = output, paged = usingPages(), vector = vectorInk->isChecked(),
                                                  inkDpi = selectedDpi()](QPromise<qint64> &task) {
-            const auto bytes = estimatedPdfBytes(tiles, paged, vector, inkDpi, task);
+            const auto bytes = estimatedPdfBytes(tiles, paged, vector, inkDpi, task, *cache);
             if (!task.isCanceled())
                 task.addResult(bytes);
         }));
@@ -884,7 +984,7 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
             return;
         }
         const auto shown = paged ? QList<ExportTile>{output.at(previewPage->value() - 1)} : output;
-        const auto sheet = compose(shown);
+        const auto sheet = cache->get(shown);
         previous->setEnabled(previewPage->value() > previewPage->minimum());
         next->setEnabled(previewPage->value() < previewPage->maximum());
         retry->setEnabled(background->isChecked());
@@ -960,19 +1060,31 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
             estimateJob.cancel();
         optionsCard->setEnabled(false);
         buttons->setEnabled(false);
+        progress->setValue(0);
+        progressLabel->setText(uiText("正在导出 PDF…"));
         progressRow->show();
-        exportJob.setFuture(QtConcurrent::run([path, tiles = output, paged = usingPages(), vector = vectorInk->isChecked(), inkDpi] {
+        exportJob.setFuture(QtConcurrent::run([path, cache, tiles = output, paged = usingPages(),
+                                           vector = vectorInk->isChecked(), inkDpi](QPromise<QString> &task) {
             QString error;
-            if (!writePdf(path, tiles, paged, error, vector, inkDpi) && error.isEmpty())
+            if (!writePdf(path, tiles, paged, error, vector, inkDpi, cache.get(), &task) && error.isEmpty())
                 error = uiText("无法绘制 PDF。");
-            return error;
+            task.addResult(error);
         }));
+    });
+    QObject::connect(&exportJob, &QFutureWatcher<QString>::progressValueChanged, &dialog, [&](int percent) {
+        if (!dialog.saving || percent < progress->value())
+            return;
+        progress->setValue(percent);
+        const auto stage = percent >= 98 ? uiText("正在写入文件…") : uiText("正在导出 PDF…");
+        progressLabel->setText(stage + QStringLiteral("  %1%").arg(percent));
     });
     QObject::connect(&exportJob, &QFutureWatcher<QString>::finished, &dialog, [&] {
         dialog.saving = false;
         const auto error = exportJob.result();
         if (error.isEmpty()) {
-            dialog.accept();
+            progress->setValue(100);
+            progressLabel->setText(uiText("导出完成") + QStringLiteral("  100%"));
+            QTimer::singleShot(160, &dialog, &QDialog::accept);
         } else {
             buttons->setEnabled(true);
             optionsCard->setEnabled(true);
