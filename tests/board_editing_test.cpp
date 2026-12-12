@@ -1207,7 +1207,9 @@ public:
         const auto highDpiPath = files.filePath(QStringLiteral("dense-1200.pdf"));
         QString error;
         if (!saveSinglePdf(sparsePath, {{sparse}}, error)
-            || !saveSinglePdf(vectorPath, {{dense}}, error, true))
+            || !saveSinglePdf(vectorPath, {{dense}}, error, true, 0)
+            || saveSinglePdf(sparsePath, {{dense}}, error, false, 299)
+            || saveSinglePdf(sparsePath, {{dense}}, error, false, 2401))
             return false;
         BoardObject picture;
         picture.kind = ObjectKind::Image;

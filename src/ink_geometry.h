@@ -23,4 +23,6 @@ qreal inkWidth(const Brush &brush, std::optional<qreal> pressure);
 void appendInkPoint(QPainterPath &path, const InkPoint &point, const Brush &brush, const InkPoint *previous = nullptr);
 QPainterPath inkOutline(const QList<InkPoint> &points, const Brush &brush);
 
+QPainterPath pdfInkOutline(const QList<InkPoint> &points, const Brush &brush);
+
 } // namespace canvasfabric

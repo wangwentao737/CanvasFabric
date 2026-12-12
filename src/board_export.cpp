@@ -29,6 +29,7 @@
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTimer>
+#include <QThreadPool>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
 #include <QtMath>
@@ -149,6 +150,14 @@ struct InkRaster {
     QSize pixels;
     QList<QRectF> objectBounds;
 
+    QRectF area(const QRect &pixelsRect) const
+    {
+        const auto sx = bounds.width() / pixels.width();
+        const auto sy = bounds.height() / pixels.height();
+        return {bounds.x() + pixelsRect.x() * sx, bounds.y() + pixelsRect.y() * sy,
+                pixelsRect.width() * sx, pixelsRect.height() * sy};
+    }
+
     QRectF band(int top, int bottom) const
     {
         const auto unitsPerPixel = bounds.height() / pixels.height();
@@ -176,10 +185,9 @@ InkRaster planInkRaster(const QList<BoardObject> &objects, qsizetype first, qsiz
     return plan;
 }
 
-void renderInkBand(QImage &image, const InkRaster &plan, int top, int bottom,
+void renderInkBand(QImage &image, const InkRaster &plan, const QRectF &padded,
                    const QList<BoardObject> &objects, qsizetype first, BoardGeometryCache *geometry)
 {
-    const auto padded = plan.band(top, bottom);
     image.fill(Qt::transparent);
     QPainter raster(&image);
     raster.setRenderHint(QPainter::Antialiasing);
@@ -191,46 +199,65 @@ void renderInkBand(QImage &image, const InkRaster &plan, int top, int bottom,
     }
 }
 
-bool drawDenseInk(QPainter &painter, const QList<BoardObject> &objects, qsizetype first, qsizetype end,
-                  const QRectF &crop, int dpi)
-{
-    const auto transform = painter.deviceTransform();
-    const qreal resolutionFactor = qreal(dpi) / PdfResolution;
-    const auto plan = planInkRaster(objects, first, end, crop,
-                                  QSizeF(transform.m11(), transform.m22()) * resolutionFactor);
-    if (plan.bounds.isEmpty())
-        return true;
-    const int width = plan.pixels.width();
-    const int height = plan.pixels.height();
-    // Normal print resolution fits on one A4 raster. Keep one encoder pass when it fits.
-    if (dpi <= DefaultPdfInkDpi || qint64(width) * height <= MaxInkBandPixels) {
-        QImage image(plan.pixels, QImage::Format_ARGB32_Premultiplied);
-        if (!image.isNull()) {
-            renderInkBand(image, plan, 0, height, objects, first, nullptr);
-            painter.drawImage(plan.bounds, image);
-            return true;
-        }
-    }
-    constexpr int edge = 2;
-    const int rows = std::max(1, MaxInkBandPixels / width - 2 * edge);
-    QImage image(QSize(width, std::min(height, rows + 2 * edge)), QImage::Format_ARGB32_Premultiplied);
-    if (image.isNull())
-        return false;
-    BoardGeometryCache geometry;
+struct InkBand {
+    QRect pixels;
+    QRectF clip;
+};
 
-    // Each band uses the same pixel grid, with two bleed rows for filtering at the join.
+QList<InkBand> inkBands(const InkRaster &plan)
+{
+    constexpr int edge = 2;
+    const int width = plan.pixels.width(), height = plan.pixels.height();
+    const int rows = std::max(1, MaxInkBandPixels / width - 2 * edge);
+    const qreal sx = width / plan.bounds.width(), sy = height / plan.bounds.height();
+    QList<QRect> boxes;
+    boxes.reserve(plan.objectBounds.size());
+    for (const auto &bounds : plan.objectBounds) {
+        const auto b = bounds.intersected(plan.bounds).translated(-plan.bounds.topLeft());
+        if (!b.isEmpty())
+            boxes.append(QRectF(b.x() * sx, b.y() * sy, b.width() * sx, b.height() * sy)
+                         .toAlignedRect().adjusted(-edge, -edge, edge, edge));
+    }
+    // Keep the same pixel grid throughout. Only split a strip if it avoids
+    // substantial empty space, since each PDF image has a stream and mask.
+    const auto occupied = [&](int top, int bottom) {
+        const QRect strip(0, top, width, bottom - top);
+        QRect used;
+        for (const auto &box : std::as_const(boxes))
+            used |= box & strip;
+        return used;
+    };
+    const auto area = [](QRect box) { return qint64(box.width()) * box.height(); };
+    QList<InkBand> bands;
+    const auto add = [&](QRect used) {
+        if (!used.isEmpty()) {
+            const auto padded = used.adjusted(0, -edge, 0, edge).intersected(QRect({}, plan.pixels));
+            bands.append({padded, plan.band(used.y(), used.y() + used.height())});
+        }
+    };
     for (int top = 0; top < height; top += rows) {
         const int bottom = std::min(height, top + rows);
-        const int from = std::max(0, top - edge);
-        const int until = std::min(height, bottom + edge);
-        renderInkBand(image, plan, from, until, objects, first, &geometry);
-        painter.save();
-        painter.setClipRect(plan.band(top, bottom), Qt::IntersectClip);
-        painter.drawImage(plan.band(from, until), image, QRectF(0, 0, width, until - from));
-        painter.restore();
+        const auto full = occupied(top, bottom);
+        if (area(full) > 512 * 1024) {
+            const int mid = (top + bottom) / 2;
+            const auto a = occupied(top, mid), b = occupied(mid, bottom);
+            if ((area(a) + area(b)) * 4 < area(full) * 3) {
+                add(a);
+                add(b);
+                continue;
+            }
+        }
+        add(full);
     }
-    return true;
+    return bands;
 }
+
+struct InkJob {
+    InkRaster plan;
+    InkBand band;
+    qsizetype first, end;
+    QFuture<QImage> result;
+};
 
 void drawTileContent(QPainter &painter, const ExportTile &tile, const QRectF &crop, int inkDpi)
 {
@@ -240,23 +267,85 @@ void drawTileContent(QPainter &painter, const ExportTile &tile, const QRectF &cr
         painter.fillRect(crop, tile.desktop ? tile.inkBackground : tile.page.background);
     const auto &objects = tile.page.objects;
     if (!inkDpi) {
-        paintObjects(painter, objects);
+        if (dynamic_cast<QPdfWriter *>(painter.device())) {
+            for (const auto &object : objects) {
+                if (object.kind == ObjectKind::Stroke)
+                    painter.fillPath(pdfInkOutline(object.points, object.brush), object.color);
+                else
+                    paintObject(painter, object);
+            }
+        } else {
+            paintObjects(painter, objects);
+        }
         return;
     }
-    // Merge consecutive ink only, keeping original images and vector objects in their paint order.
-    for (qsizetype first = 0; first < objects.size();) {
-        if (objects.at(first).kind != ObjectKind::Stroke) {
-            paintObject(painter, objects.at(first++));
-            continue;
+
+    // Raster workers own only their images. The caller alone writes to the PDF,
+    // painting intervening vector objects just before the following image.
+    QThreadPool pool;
+    pool.setMaxThreadCount(2);
+    bool parallel = QThread::idealThreadCount() > 2;
+    QList<InkJob> pending;
+    const auto render = [&objects](const InkRaster &plan, const InkBand &band, qsizetype first) {
+        QImage image(band.pixels.size(), QImage::Format_ARGB32_Premultiplied);
+        if (!image.isNull())
+            renderInkBand(image, plan, plan.area(band.pixels), objects, first, nullptr);
+        return image;
+    };
+    qsizetype painted = 0;
+    const auto paintUntil = [&](qsizetype end) {
+        while (painted < end)
+            paintObject(painter, objects.at(painted++));
+    };
+    const auto submit = [&] {
+        const auto job = pending.takeFirst();
+        paintUntil(job.first);
+        painted = job.end;
+        auto image = job.result.isValid() ? job.result.result() : render(job.plan, job.band, job.first);
+        painter.save();
+        painter.setClipRect(job.band.clip, Qt::IntersectClip);
+        if (image.isNull()) {
+            parallel = false;
+            // Avoid drawing previous bands twice if an allocation failed mid-run.
+            for (qsizetype i = 0; i < job.plan.objectBounds.size(); ++i)
+                if (job.plan.objectBounds.at(i).intersects(job.band.clip))
+                    paintObject(painter, objects.at(job.first + i));
+        } else {
+            painter.drawImage(job.plan.area(job.band.pixels), image);
         }
+        painter.restore();
+    };
+    const auto flush = [&] {
+        while (!pending.isEmpty())
+            submit();
+    };
+    const auto transform = painter.deviceTransform();
+    const auto scale = QSizeF(transform.m11(), transform.m22()) * (qreal(inkDpi) / PdfResolution);
+    for (qsizetype first = 0; first < objects.size();) {
         qsizetype cost = 0;
-        const auto end = endOfStrokeRun(objects, first, cost);
-        if (cost < PdfStrokeRunBudget || !drawDenseInk(painter, objects, first, end, crop, inkDpi)) {
-            for (auto i = first; i < end; ++i)
-                paintObject(painter, objects.at(i));
+        const auto end = objects.at(first).kind == ObjectKind::Stroke
+            ? endOfStrokeRun(objects, first, cost) : first + 1;
+        if (cost >= PdfStrokeRunBudget) {
+            const auto plan = planInkRaster(objects, first, end, crop, scale);
+            if (!plan.bounds.isEmpty()) {
+                const auto bands = inkBands(plan);
+                for (const auto &band : bands) {
+                    // At most two 8 Mi-pixel buffers (64 MiB total) in flight.
+                    if (pending.size() == 2)
+                        submit();
+                    InkJob job{plan, band, first, end, {}};
+                    if (parallel && qint64(plan.pixels.width()) * plan.pixels.height() <= 32LL * MaxInkBandPixels)
+                        job.result = QtConcurrent::run(&pool, render, plan, band, first);
+                    pending.append(std::move(job));
+                    if (!parallel)
+                        flush();
+                }
+            }
         }
         first = end;
     }
+    flush();
+    paintUntil(objects.size());
 }
 
 bool densePdfSheet(const QList<ExportTile> &tiles)
@@ -313,7 +402,7 @@ qreal estimatedInkBytes(const QList<BoardObject> &objects, qsizetype first, cons
         if (task.isCanceled())
             return 0;
         const int top = ((2 * block + 1) * height / blocks - rows) / 2;
-        renderInkBand(band, plan, top, top + rows, objects, first, &geometry);
+        renderInkBand(band, plan, plan.band(top, top + rows), objects, first, &geometry);
         const auto colors = band.convertToFormat(QImage::Format_RGB888);
         for (int y = 0; y < rows; ++y) {
             rgb.append(reinterpret_cast<const char *>(colors.constScanLine(y)), width * 3);
@@ -422,7 +511,7 @@ bool writePdf(const QString &fileName, const QList<ExportTile> &tiles, bool page
         error = uiText("没有要导出的板页。");
         return false;
     }
-    if (dpi < MinimumPdfInkDpi || dpi > MaximumPdfInkDpi) {
+    if (!vectorInk && (dpi < MinimumPdfInkDpi || dpi > MaximumPdfInkDpi)) {
         error = uiText("请输入 %1 至 %2 的 DPI。").arg(MinimumPdfInkDpi).arg(MaximumPdfInkDpi);
         return false;
     }
