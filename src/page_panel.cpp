@@ -135,13 +135,9 @@ public:
         const bool selected = option.state.testFlag(QStyle::State_Selected);
         const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
         const bool focused = option.state.testFlag(QStyle::State_HasFocus);
-        painter->setPen(focused ? theme::Jade : selected ? theme::SurfaceEdge : Qt::transparent);
+        painter->setPen(focused ? theme::Jade : selected ? QColor(143, 190, 164) : Qt::transparent);
         painter->setBrush(selected ? theme::SelectedSurface : hovered ? QColor(239, 247, 242) : Qt::transparent);
         painter->drawRoundedRect(row, 10, 10);
-        if (selected) {
-            painter->setPen(QPen(theme::Jade, 2, Qt::SolidLine, Qt::RoundCap));
-            painter->drawLine(row.left() + 3, row.center().y() - 7, row.left() + 3, row.center().y() + 7);
-        }
         const QRectF thumb(row.left() + 7, row.top() + 7, 91, row.height() - 14);
         painter->setPen(Qt::NoPen);
         painter->setBrush(QColor(236, 242, 239));
@@ -205,12 +201,13 @@ private:
 PagePanel::PagePanel(BoardCanvas &board, QWidget *parent) : QFrame(parent), board_(board)
 {
     setObjectName(QStringLiteral("boardPagePanel"));
+    setFont(theme::controlFont(font()));
     setAttribute(Qt::WA_StyledBackground);
     setAttribute(Qt::WA_NativeWindow);
     setStyleSheet(QStringLiteral(
         "QFrame#boardPagePanel { background: #fafdfb; border: 1px solid #b8cec2; border-radius: 16px; }"
         "QLabel { color: #53635d; }"
-        "QLabel#pagePanelHeading { color: #253b32; font-weight: 600; font-size: 13pt; }"
+        "QLabel#pagePanelHeading { color: #1d332a; font-weight: 600; font-size: 13pt; }"
         "QListWidget { background: transparent; border: none; outline: none; }"
         "QPushButton { color: #253b32; background: #edf5f0; border: 1px solid #d8e7de; border-radius: 8px;"
             "min-height: 24px; padding: 2px 7px; }"

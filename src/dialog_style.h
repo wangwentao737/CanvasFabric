@@ -1,5 +1,6 @@
 #pragma once
 #include "ui_language.h"
+#include "ui_theme.h"
 
 
 #include <QComboBox>
@@ -48,6 +49,7 @@ public:
             "QComboBox::down-arrow { image: none; }"));
         auto *list = new Choices(this);
         list->setObjectName(QStringLiteral("canvasChoices"));
+        list->setFont(theme::controlFont(font()));
         list->setIconSize(QSize(18, 18));
         list->setMouseTracking(true);
         setView(list);
@@ -68,7 +70,7 @@ public:
         popup_->setStyleSheet(QStringLiteral(
             "QFrame#canvasChoicePopup { background: #fafdfb; border: 1px solid #b8cec2; border-radius: 12px; padding: 5px; }"
             "QListView#canvasChoices { background: #fafdfb; color: #253b32; border: none; outline: none; }"
-            "QListView#canvasChoices::item { min-height: 31px; padding: 4px 9px; margin: 1px 2px; "
+            "QListView#canvasChoices::item { min-height: 32px; padding: 4px 11px; margin: 1px 2px; "
                 "border: 1px solid transparent; border-radius: 9px; }"
             "QListView#canvasChoices::item:hover, QListView#canvasChoices::item:selected { "
                 "color: #07573e; background: #dbf0e6; border-color: #afd8c3; }"));
@@ -95,11 +97,8 @@ protected:
         initStyleOption(&option);
         const auto arrow = style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxArrow, this);
         const QPointF middle = arrow.center();
-        const QPointF chevron[] = {middle + QPointF(-3.5, -1.5), middle + QPointF(0, 2), middle + QPointF(3.5, -1.5)};
         QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QPen(isEnabled() ? QColor(42, 95, 81) : QColor(109, 126, 121), 1.6, Qt::SolidLine, Qt::RoundCap));
-        painter.drawPolyline(chevron, 3);
+        theme::drawDropChevron(painter, middle, isEnabled() ? theme::Ink : theme::Muted);
     }
 
     bool eventFilter(QObject *watched, QEvent *event) override
@@ -118,13 +117,14 @@ private:
 
 inline void styleCanvasDialog(QDialog &dialog, QSize size = {})
 {
+    dialog.setFont(theme::controlFont(dialog.font()));
     dialog.setStyleSheet(QStringLiteral(
         "QDialog { background: #f3f8f4; color: #253b32; }"
         "QFrame#dialogCard { background: #ffffff; border: 1px solid #d8e7de; border-radius: 16px; }"
         "QLabel { color: #253b32; }"
         "QLabel#dialogTitle { font-size: 17pt; font-weight: 600; color: #253b32; }"
         "QLabel#dialogSection { font-weight: 600; color: #254137; }"
-        "QLabel#dialogHint { color: #53635d; }"
+        "QLabel#dialogHint { color: #4b6256; }"
         "QPushButton, QToolButton { color: #24362f; background: #ffffff; border: 1px solid #cbdcd2; border-radius: 9px; }"
         "QPushButton { min-height: 19px; padding: 6px 13px; }"
         "QToolButton { padding: 4px; }"
