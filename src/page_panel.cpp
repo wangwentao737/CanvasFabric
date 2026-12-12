@@ -148,7 +148,9 @@ public:
         painter->fillRect(paper.translated(1, 1), QColor(38, 71, 58, 38));
         painter->drawImage(paper, picture);
         const int x = qRound(thumb.right()) + 10;
-        const int width = std::max(0, row.right() - x - 6);
+        const int width = std::max(0, row.right() - x - (selected ? 28 : 6));
+        if (selected)
+            theme::drawCheck(*painter, QPointF(row.right() - 15, row.center().y()), theme::Jade);
         auto font = option.font;
         font.setWeight(QFont::DemiBold);
         painter->setFont(font);
@@ -213,7 +215,13 @@ PagePanel::PagePanel(BoardCanvas &board, QWidget *parent) : QFrame(parent), boar
             "min-height: 24px; padding: 2px 7px; }"
         "QPushButton:hover { background: #dbf0e6; border-color: #afd8c3; }"
         "QPushButton:focus { border-color: #358666; }"
-        "QPushButton:disabled { color: #8a9992; background: #f2f6f4; }"
+        "QPushButton#pageAdd { color: white; background: #156b50; border-color: #156b50; }"
+        "QPushButton#pageAdd:hover { background: #115d45; }"
+        "QPushButton#pageAdd:focus { border-color: #97e3bc; }"
+        "QPushButton#pageDelete:enabled { background: #fff1f2; color: #973749; border-color: #efd4d8; }"
+        "QPushButton#pageDelete:enabled:hover { background: #f9e2e6; }"
+        "QPushButton#pageDelete:focus { border-color: #ac5666; }"
+        "QPushButton:disabled { color: #76877f; background: #f2f6f4; }"
         "QPushButton#pagePanelClose { color: #53635d; background: transparent; border-color: transparent; font-size: 17px; }"
         "QPushButton#pagePanelClose:hover { background: #e5f2eb; }"
         "QPushButton#pagePanelClose:focus { border-color: #358666; }"));
@@ -259,6 +267,8 @@ PagePanel::PagePanel(BoardCanvas &board, QWidget *parent) : QFrame(parent), boar
     rename->setObjectName(QStringLiteral("renameBoardPage"));
     remove_ = new QPushButton(uiText("删除"));
     remove_->setToolTip(uiText("删除当前板页"));
+    add->setObjectName(QStringLiteral("pageAdd"));
+    remove_->setObjectName(QStringLiteral("pageDelete"));
     for (auto *button : {add, duplicate, rename, remove_})
         actions->addWidget(button);
     root->addLayout(actions);

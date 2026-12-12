@@ -33,6 +33,29 @@ inline QFont controlFont(QFont font)
     return font;
 }
 
+inline void drawCheck(QPainter &painter, QPointF center, const QColor &color)
+{
+    const QPointF mark[] = {center + QPointF(-4.5, 0), center + QPointF(-1, 3.5), center + QPointF(5, -3.5)};
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(color, 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawPolyline(mark, 3);
+}
+
+inline QIcon checkIcon()
+{
+    QIcon icon;
+    for (const auto ratio : IconScales) {
+        QPixmap image(qRound(16 * ratio), qRound(16 * ratio));
+        image.setDevicePixelRatio(ratio);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        drawCheck(painter, QPointF(8, 8), Ink);
+        painter.end();
+        icon.addPixmap(image);
+    }
+    return icon;
+}
+
 inline void drawDropChevron(QPainter &painter, QPointF center, const QColor &ink, bool expanded = false)
 {
     const qreal shoulder = expanded ? 1.5 : -1.5;

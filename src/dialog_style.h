@@ -119,12 +119,16 @@ inline void styleCanvasDialog(QDialog &dialog, QSize size = {})
 {
     dialog.setFont(theme::controlFont(dialog.font()));
     dialog.setStyleSheet(QStringLiteral(
-        "QDialog { background: #f3f8f4; color: #253b32; }"
+        "QDialog { background: #f5f8f6; color: #253b32; }"
         "QFrame#dialogCard { background: #ffffff; border: 1px solid #d8e7de; border-radius: 16px; }"
         "QLabel { color: #253b32; }"
         "QLabel#dialogTitle { font-size: 17pt; font-weight: 600; color: #253b32; }"
         "QLabel#dialogSection { font-weight: 600; color: #254137; }"
         "QLabel#dialogHint { color: #4b6256; }"
+        "QLabel#pdfExportEstimatedSize { color: #07573e; font-weight: 600; }"
+        "QCheckBox { color: #203b30; spacing: 7px; }"
+        "QProgressBar { background: #deebe3; border: none; border-radius: 6px; min-height: 12px; }"
+        "QProgressBar::chunk { background: #16835d; border-radius: 6px; }"
         "QPushButton, QToolButton { color: #24362f; background: #ffffff; border: 1px solid #cbdcd2; border-radius: 9px; }"
         "QPushButton { min-height: 19px; padding: 6px 13px; }"
         "QToolButton { padding: 4px; }"
@@ -141,7 +145,7 @@ inline void styleCanvasDialog(QDialog &dialog, QSize size = {})
         "QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { color: #25403b; background: white; "
             "border: 1px solid #cbdcd2; border-radius: 9px; padding: 6px 8px; "
             "selection-background-color: #dbf0e6; selection-color: #07573e; }"
-        "QSpinBox QLineEdit, QDoubleSpinBox QLineEdit { border: none; background: transparent; padding: 0; }"
+        "QComboBox QLineEdit, QSpinBox QLineEdit, QDoubleSpinBox QLineEdit { border: none; background: transparent; padding: 0; }"
         "QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: #358666; }"
         "QComboBox QAbstractItemView { background: white; color: #25403b; border-radius: 11px; selection-background-color: #d9eee3; }"
         "QTreeView, QListView { background: white; alternate-background-color: #f4f9f6; color: #25403b; "

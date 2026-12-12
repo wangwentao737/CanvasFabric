@@ -289,6 +289,7 @@ QString uiText(const char *source)
         {QStringLiteral("字号（像素）"), QStringLiteral("Font size in pixels")},
         {QStringLiteral("选择字号"), QStringLiteral("Choose font size")},
         {QStringLiteral("在此输入文字"), QStringLiteral("Type here")},
+        {QStringLiteral("完成编辑"), QStringLiteral("Finish editing")},
         {QStringLiteral("加粗"), QStringLiteral("Bold")},
         {QStringLiteral("斜体"), QStringLiteral("Italic")},
         {QStringLiteral("下划线"), QStringLiteral("Underline")},

@@ -550,11 +550,11 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     body->addWidget(preview, 1);
     auto *optionsCard = new QFrame(&dialog);
     optionsCard->setObjectName(QStringLiteral("dialogCard"));
-    optionsCard->setMinimumWidth(205);
-    optionsCard->setMaximumWidth(245);
+    optionsCard->setMinimumWidth(230);
+    optionsCard->setMaximumWidth(275);
     auto *options = new QVBoxLayout(optionsCard);
     options->setContentsMargins(15, 14, 15, 14);
-    options->setSpacing(10);
+    options->setSpacing(8);
     body->addWidget(optionsCard);
     auto *progressRow = new QWidget(&dialog);
     auto *progressLayout = new QHBoxLayout(progressRow);
@@ -628,7 +628,8 @@ void exportPdfDialog(QWidget *parent, QList<ExportTile> tiles, int currentPage,
     previous->setAccessibleName(uiText("上一页"));
     next->setAccessibleName(uiText("下一页"));
     for (auto *button : {previous, next}) {
-        button->setFixedWidth(31);
+        button->setFixedWidth(36);
+        button->setStyleSheet(QStringLiteral("QPushButton { padding: 3px; font-size: 14pt; }"));
         button->setAutoDefault(false);
     }
     auto *previewPage = new QSpinBox;
