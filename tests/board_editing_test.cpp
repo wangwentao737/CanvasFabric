@@ -379,6 +379,61 @@ public:
         return canvas.page().objects.first().textBold;
     }
 
+    static bool selectionStyleOnlyEditsApplicableObjects(PenInput &pen)
+    {
+        for (bool desktop : {false, true}) {
+            BoardCanvas board(pen, nullptr, desktop);
+            BoardObject ink, marker, text, image, outside;
+            ink.points = {{{100, 100}, 0.2}, {{160, 110}, 0.9}};
+            ink.brush = {2, 8, 1.5};
+            marker.points = {{{100, 120}, {}}, {{160, 120}, {}}};
+            marker.color = QColor(250, 200, 20, 90);
+            marker.brush = {20, 20, 1};
+            text.kind = ObjectKind::Text;
+            text.text = QStringLiteral("Example");
+            text.points = {{{120, 160}, {}}};
+            image.kind = ObjectKind::Image;
+            image.image = QImage(8, 8, QImage::Format_RGB32);
+            image.image.fill(Qt::blue);
+            image.points = {{{120, 200}, {}}, {{140, 220}, {}}};
+            outside.points = {{{280, 280}, {}}, {{320, 310}, {}}};
+            BoardDocument document;
+            document.pages[0].objects = {ink, marker, text, image, outside};
+            board.setDocument(document);
+            board.setTool(Tool::Lasso);
+            const auto penColor = board.swatch();
+            board.selection_ = {text.id, image.id};
+            if (board.selectionStyle().maximumWidth)
+                return qCritical("Non-ink width failed (desktop=%d)", int(desktop)), false;
+            board.selection_ = {ink.id, marker.id, text.id, image.id};
+            if (board.selectionStyle().color.isValid() || board.selectionStyle().maximumWidth != 8)
+                return qCritical("Mixed color or initial width failed (desktop=%d)", int(desktop)), false;
+            const QColor picked(0, 142, 100);
+            board.setSelectionColor(picked);
+            board.setSelectionWidth(12);
+            const auto &objects = board.page().objects;
+            if (board.selectionStyle().color != picked || board.swatch() != penColor || board.selectedTool() != Tool::Lasso
+                || objects.at(0).brush.minimumWidth != 3 || objects.at(0).brush.pressureExponent != 1.5
+                || objects.at(1).brush.minimumWidth != 12 || objects.at(1).color.alpha() != 90
+                || objects.at(2).color != picked || objects.at(2).brush.maximumWidth != text.brush.maximumWidth
+                || objects.at(3).color != image.color || objects.at(3).brush.maximumWidth != image.brush.maximumWidth
+                || objects.at(4).color != outside.color || objects.at(4).brush.maximumWidth != outside.brush.maximumWidth)
+                return qCritical("Object style isolation failed (desktop=%d)", int(desktop)), false;
+            const auto revision = board.revision();
+            board.setSelectionColor(picked);
+            board.setSelectionWidth(12);
+            if (board.revision() != revision)
+                return qCritical("Redundant revision failed (desktop=%d)", int(desktop)), false;
+            board.undo();
+            if (board.page().objects.at(0).brush.maximumWidth != 8 || board.page().objects.at(0).color != picked)
+                return qCritical("Width undo failed (desktop=%d)", int(desktop)), false;
+            board.undo();
+            if (board.page().objects.at(1).color != marker.color || board.canUndo())
+                return qCritical("Color undo failed (desktop=%d)", int(desktop)), false;
+        }
+        return true;
+    }
+
     static bool selectionCommandsKeepPenVisible(PenInput &pen)
     {
         for (const bool desktop : {false, true}) {
@@ -2164,6 +2219,7 @@ int main(int argc, char **argv)
     const bool sideLassoPreviewPassed = BoardEditingTest::sideLassoShowsPreviewInsideExistingSelection(pen);
     const bool laserFadePassed = laserTrailsFadeAndStayOutOfProjects(pen);
     const bool laserSideErasePassed = BoardEditingTest::desktopSideEraserClearsLaserWithoutErasingInk(pen);
+    const bool selectionStylePassed = BoardEditingTest::selectionStyleOnlyEditsApplicableObjects(pen);
     const bool selectionPointerPassed = BoardEditingTest::selectionCommandsKeepPenVisible(pen);
     const bool penCursorColorPassed = BoardEditingTest::penCursorUsesDrawingColor(pen);
     const bool handCursorPassed = BoardEditingTest::handModeUsesToolCursor(pen);
@@ -2215,6 +2271,8 @@ int main(int argc, char **argv)
         qCritical("Laser ink did not render, fade, clear on eraser selection, or stay out of saved content.");
     if (!laserSideErasePassed)
         qCritical("The desktop eraser side key failed to clear laser ink independently of board ink.");
+    if (!selectionStylePassed)
+        qCritical("Selection styling changed unrelated content, pressure, transparency, tools, or undo history.");
     if (!selectionPointerPassed)
         qCritical("The pen marker or button hover failed on the selection commands in whiteboard or annotation mode.");
     if (!penCursorColorPassed)
@@ -2259,7 +2317,7 @@ int main(int argc, char **argv)
         qCritical("Whiteboard pen and mouse did not switch between the remembered tool and cursor.");
     return lassoPassed && eraserPassed && intermittentSidePassed && recordedEraserPassed && wholeEraserPassed && grazingPassed && keyReleasePassed && queuedHoverPassed
         && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed && sideLassoPreviewPassed
-        && laserFadePassed && laserSideErasePassed && selectionPointerPassed && penCursorColorPassed && handCursorPassed
+        && laserFadePassed && laserSideErasePassed && selectionStylePassed && selectionPointerPassed && penCursorColorPassed && handCursorPassed
         && highlighterPassed && mousePanPassed && localLassoPassed && viewRenderPassed
         && textPassed && textBoxPassed && imagePassed && projectImagesPassed && compressedProjectPassed
         && clipboardPassed && annotationTransferPassed

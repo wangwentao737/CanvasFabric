@@ -6,7 +6,6 @@
 #include <QApplication>
 #include <QBuffer>
 #include <QClipboard>
-#include <QColorDialog>
 #include <QContextMenuEvent>
 #include <QCryptographicHash>
 #include <QFrame>
@@ -380,22 +379,14 @@ BoardCanvas::BoardCanvas(PenInput &input, QWidget *parent, bool desktop)
         control->setFocusPolicy(Qt::TabFocus);
         control->setCursor(Qt::PointingHandCursor);
         row->addWidget(control);
-        connect(control, &QPushButton::clicked, selectionBar_, std::move(action));
+        if (action)
+            connect(control, &QPushButton::clicked, selectionBar_, std::move(action));
         return control;
     };
     button(SelectionCommand::Copy, uiText("复制"), [this] { saveSelection(); });
     button(SelectionCommand::Paste, uiText("粘贴"), [this] { pasteSelection(); });
-    selectionColor_ = button(SelectionCommand::Color, uiText("改色"), [this] {
-        const auto selected = selectedObjects();
-        const auto ink = std::find_if(selected.cbegin(), selected.cend(), [](const BoardObject &object) {
-            return object.kind != ObjectKind::Image;
-        });
-        if (ink == selected.cend())
-            return;
-        const auto chosen = QColorDialog::getColor(ink->color, this, uiText("选区颜色"));
-        if (chosen.isValid())
-            setSelectionColor(chosen);
-    });
+    selectionColor_ = button(SelectionCommand::Color, uiText("改色"), {});
+    selectionColor_->setObjectName(QStringLiteral("selectionColor"));
     selectionEditText_ = button(SelectionCommand::Text, uiText("编辑文本"), [this] {
         if (const auto *object = singleSelectedObject(); object && object->kind == ObjectKind::Text)
             openTextEditor(object->points.front().position, {}, object->id);
@@ -926,6 +917,47 @@ void BoardCanvas::deleteSelection()
     document.pages[pageIndex_].objects.removeIf([this](const auto &object) { return selection_.contains(object.id); });
     clearSelection();
     commit(std::move(document));
+}
+
+BoardCanvas::SelectionStyle BoardCanvas::selectionStyle() const
+{
+    SelectionStyle result;
+    bool first = true;
+    for (const auto &object : page().objects) {
+        if (!selection_.contains(object.id) || object.kind == ObjectKind::Image)
+            continue;
+        const auto rgb = QColor::fromRgb(object.color.rgb());
+        if (first)
+            result.color = rgb;
+        else if (result.color != rgb)
+            result.color = QColor{};
+        first = false;
+        if (!result.maximumWidth && object.kind != ObjectKind::Text)
+            result.maximumWidth = object.brush.maximumWidth;
+    }
+    return result;
+}
+
+void BoardCanvas::setSelectionWidth(qreal maximumWidth)
+{
+    if (!hasSelection() || !(maximumWidth >= 1 && maximumWidth <= 60))
+        return;
+    cancel();
+    auto document = history_.document();
+    bool altered = false;
+    for (auto &object : document.pages[pageIndex_].objects) {
+        if (object.kind == ObjectKind::Image || object.kind == ObjectKind::Text || !selection_.contains(object.id))
+            continue;
+        auto &brush = object.brush;
+        if (brush.maximumWidth <= 0 || qFuzzyCompare(brush.maximumWidth, maximumWidth))
+            continue;
+        // Preserve the original pressure response, including constant-width highlighters.
+        brush.minimumWidth = maximumWidth * (brush.minimumWidth / brush.maximumWidth);
+        brush.maximumWidth = maximumWidth;
+        altered = true;
+    }
+    if (altered)
+        commit(std::move(document));
 }
 
 void BoardCanvas::setSelectionColor(const QColor &color)
@@ -3258,7 +3290,10 @@ void BoardCanvas::placeSelectionBar()
     const bool includesImage = std::any_of(objects.cbegin(), objects.cend(), [this](const BoardObject &object) {
         return object.kind == ObjectKind::Image && selection_.contains(object.id);
     });
-    selectionColor_->setVisible(!editingImage);
+    const bool onlyImages = includesImage && std::none_of(objects.cbegin(), objects.cend(), [this](const BoardObject &object) {
+        return object.kind != ObjectKind::Image && selection_.contains(object.id);
+    });
+    selectionColor_->setVisible(!onlyImages);
     selectionEditText_->setVisible(editingText);
     selectionRaise_->setVisible(includesImage || editingText);
     selectionLower_->setVisible(includesImage || editingText);

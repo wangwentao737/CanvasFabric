@@ -98,7 +98,14 @@ public:
     bool pasteSelection(std::optional<QPointF> target = {});
     bool insertImage(QImage image, std::optional<QPointF> target = {});
     void deleteSelection();
+    struct SelectionStyle {
+        QColor color; // Invalid for a mixed selection.
+        std::optional<qreal> maximumWidth; // No width for text and images.
+    };
+    QPushButton *selectionColorButton() const { return selectionColor_; }
+    SelectionStyle selectionStyle() const;
     void setSelectionColor(const QColor &color);
+    void setSelectionWidth(qreal maximumWidth);
     void resetPenState();
     void clearPenCursor(bool keepSystemHidden = false);
     void previewPopupPen(QPointF local);

@@ -35,6 +35,7 @@
 #include <QPainterPath>
 #include <QPixmap>
 #include <QProgressBar>
+#include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -581,7 +582,7 @@ QSize fitSideMenuSize(const QRect &workArea, const QRect &toolbar, const QRect &
     return best;
 }
 
-QRect toolMenuArea(const QToolButton &button)
+QRect toolMenuArea(const QWidget &button)
 {
     const auto *screen = button.screen();
     if (!screen)
@@ -590,32 +591,29 @@ QRect toolMenuArea(const QToolButton &button)
     return owner && owner->window()->isFullScreen() ? screen->geometry() : screen->availableGeometry();
 }
 
-QPoint toolMenuPosition(const QToolButton &button, QSize size)
+QPoint toolMenuPosition(const QWidget &button, const QWidget &bar, QSize size)
 {
     const auto origin = button.mapToGlobal(QPoint());
     const auto available = toolMenuArea(button);
     if (available.isEmpty())
         return origin - QPoint(0, size.height() + MenuGap);
 
-    const auto toolbar = globalBounds(*button.window());
+    const auto toolbar = globalBounds(bar);
     const auto space = menuSpaceAround(available, toolbar);
     const QPoint anchors[] = {
         {space[0].left(), origin.y()}, {space[1].right() - size.width() + 1, origin.y()},
         {origin.x() + (button.width() - size.width()) / 2, space[2].bottom() - size.height() + 1},
         {origin.x() + (button.width() - size.width()) / 2, space[3].top()}
     };
-    for (const int side : {2, 3, 0, 1}) {
+    // For a selection, the ink is usually directly below its contextual bar.
+    const auto order = bar.isWindow() ? std::array{2, 3, 0, 1} : std::array{2, 0, 1, 3};
+    for (const int side : order) {
         if (const auto position = fitMenu(space[side], size, anchors[side]))
             return *position;
     }
     const auto anchor = space[2].height() >= space[3].height() ? anchors[2] : anchors[3];
     return QPoint(qBound(available.left(), anchor.x(), qMax(available.left(), available.right() - size.width() + 1)),
                   qBound(available.top(), anchor.y(), qMax(available.top(), available.bottom() - size.height() + 1)));
-}
-
-void openToolOptions(QToolButton &button, QMenu &menu)
-{
-    menu.popup(toolMenuPosition(button, menu.sizeHint()));
 }
 
 QLabel *createPenPoint(QWidget *parent, const QString &name)
@@ -772,7 +770,8 @@ private:
 
 class ShelfMenu final : public QMenu {
 public:
-    ShelfMenu(PenInput &input, QToolButton *owner) : QMenu(owner), input_(input), opener_(owner)
+    ShelfMenu(PenInput &input, QAbstractButton *owner, QWidget *bar, QWidget *shelf)
+        : QMenu(owner), input_(input), opener_(owner), bar_(bar), shelf_(shelf)
     {
         setWindowFlag(Qt::FramelessWindowHint);
         setAttribute(Qt::WA_TranslucentBackground);
@@ -810,10 +809,18 @@ public:
     std::function<bool(QPointF)> penOnGrip;
     std::function<void()> gripClick;
 
-    void openFor(QToolButton &button)
+    void openFor(QAbstractButton &button)
     {
         opener_ = &button;
-        openToolOptions(button, *this);
+        popup(toolMenuPosition(button, *bar_, sizeHint()));
+    }
+
+    // Keep the control preview live, but create just one undo step per pointer drag.
+    void adjustSelection(std::function<void()> apply)
+    {
+        pendingAdjustment_ = std::move(apply);
+        if (!pressedPointer_ && !QApplication::mouseButtons().testFlag(Qt::LeftButton))
+            finishAdjustment();
     }
 
     std::optional<int> penPresetIndex() const
@@ -864,7 +871,7 @@ public:
             if (reset)
                 reset();
             const auto available = toolMenuArea(*opener_);
-            const auto toolbar = globalBounds(*opener_->window());
+            const auto toolbar = globalBounds(*bar_);
             const auto root = geometry();
             const auto size = details->measurePanel();
             const int rowTop = entry->mapToGlobal(QPoint()).y();
@@ -902,7 +909,7 @@ public:
 
     bool receivePen(const PenSample &sample, const QWidget *shelf = nullptr)
     {
-        if (!isVisible() || (shelf && (!opener_ || opener_->window() != shelf)))
+        if (!isVisible() || (shelf && shelf_ != shelf))
             return false;
         if (sample.historical && sample.phase == PenPhase::Hover)
             return true;
@@ -965,6 +972,8 @@ public:
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override
     {
+        if (event->type() == QEvent::MouseButtonRelease)
+            finishAdjustment();
         if (panel_ && event->type() == QEvent::MouseMove && rootPopup(QApplication::activePopupWidget()) == this)
             clearPenFeedback();
         if (panel_ && rootPopup(QApplication::activePopupWidget()) == this
@@ -1020,7 +1029,7 @@ protected:
         QMenu::showEvent(event);
         QTimer::singleShot(0, this, [this] {
             if (isVisible() && !panel_)
-                move(toolMenuPosition(*opener_, size()));
+                move(toolMenuPosition(*opener_, *bar_, size()));
         });
     }
 
@@ -1083,8 +1092,15 @@ private:
             restoreCursors();
     }
 
+    void finishAdjustment()
+    {
+        if (auto apply = std::exchange(pendingAdjustment_, {}))
+            apply();
+    }
+
     void clearPenPress()
     {
+        finishAdjustment();
         if (pressedButton_)
             pressedButton_->setDown(false);
         pressedButton_.clear();
@@ -1168,7 +1184,10 @@ private:
     }
 
     PenInput &input_;
-    QPointer<QToolButton> opener_;
+    QPointer<QAbstractButton> opener_;
+    QWidget *bar_;
+    QWidget *shelf_;
+    std::function<void()> pendingAdjustment_;
     QLabel *penPoint_ = nullptr;
     bool penPointActive_ = false;
     QPointer<QAction> pressed_;
@@ -1719,7 +1738,7 @@ public:
             boardShelfOffset_ = mapFromGlobal(boardToolbar->pos());
         };
         boardShelf_ = createShelf(boardToolbar, false);
-        routePenToShelf(*board_, *boardToolbar);
+        connectCanvasTools(*board_, *boardToolbar);
         boardToolbar->nativePenSample = [this, boardToolbar](const PenSample &sample) {
             forwardShelfPen(*boardToolbar, board_, sample);
         };
@@ -1934,6 +1953,12 @@ private:
             pageNumber_->setChecked(false);
     }
 
+    static void markPaletteColor(QWidget &panel, const QColor &color)
+    {
+        for (auto *swatch : panel.findChildren<QToolButton *>(QString(), Qt::FindDirectChildrenOnly))
+            swatch->setChecked(swatch->property("inkColor").value<QColor>() == color);
+    }
+
     QWidget *createColorPalette(QMenu &menu, const QString &title, const QString &objectName,
                                 std::span<const std::pair<QColor, QString>> colors,
                                 std::function<QColor()> selected, std::function<void(const QColor &)> choose)
@@ -1957,6 +1982,7 @@ private:
             auto *swatch = new QToolButton(panel);
             swatch->setObjectName(objectName);
             swatch->setProperty("colorSwatch", true);
+            swatch->setProperty("inkColor", color);
             swatch->setAccessibleName(name);
             swatch->setToolTip(name);
             swatch->setText(name);
@@ -1967,15 +1993,60 @@ private:
             swatch->setToolButtonStyle(Qt::ToolButtonIconOnly);
             swatch->setFixedSize(swatchSize);
             grid->addWidget(swatch, firstRow + index / columns, index % columns);
-            connect(&menu, &QMenu::aboutToShow, swatch, [selected, swatch, color] {
-                swatch->setChecked(selected() == color);
-            });
             connect(swatch, &QToolButton::clicked, &menu, [choose, popup = &menu, color] {
                 popup->hide();
                 choose(color);
             });
         }
+        if (selected) {
+            connect(&menu, &QMenu::aboutToShow, panel, [panel, selected] {
+                markPaletteColor(*panel, selected());
+            });
+        }
         return panel;
+    }
+
+    QWidget *createInkPalette(QMenu &menu, std::function<QColor()> selected,
+                              std::function<void(const QColor &)> choose)
+    {
+        const std::array<std::pair<QColor, QString>, 8> inkColors{{
+            {QColor(35, 48, 62), uiText("深灰")}, {QColor(249, 250, 251), uiText("白色")},
+            {QColor(222, 36, 59), uiText("红色")}, {QColor(19, 106, 195), uiText("蓝色")},
+            {QColor(0, 142, 100), uiText("绿色")}, {QColor(242, 167, 38), uiText("黄色")},
+            {QColor(147, 82, 201), uiText("紫色")}, {QColor(233, 104, 48), uiText("橙色")}
+        }};
+        return createColorPalette(menu, {}, QStringLiteral("paletteSwatch"), inkColors,
+                                  std::move(selected), std::move(choose));
+    }
+
+    ShelfMenu *createOptionsMenu(QAbstractButton *button, QWidget *bar, FloatingShelf *frame)
+    {
+        auto *menu = new ShelfMenu(input_, button, bar, frame);
+        menu->penOnGrip = [frame](QPointF screen) { return frame->penHitsGrip(screen); };
+        menu->gripClick = [frame] { frame->toggleCollapsed(); };
+        menu->outsidePen = [this](std::optional<QPointF> screen) {
+            auto &surface = canvas();
+            auto &toolbar = activeShelf();
+            if (!screen) {
+                toolbar.clearPenTracking(true);
+                surface.clearPenCursor(true);
+                return;
+            }
+            toolbar.setNativePenPresence(true);
+            if (toolbar.previewPopupPen(localPenPosition(toolbar, *screen)))
+                surface.clearPenCursor(true);
+            else
+                surface.previewPopupPen(localPenPosition(surface, *screen));
+        };
+        menu->restoreCursors = [this] {
+            canvas().clearPenCursor();
+            activeShelf().clearPenTracking();
+        };
+        connect(menu, &QMenu::aboutToShow, this, [this] {
+            canvas().clearPenCursor();
+            activeShelf().clearPenTracking();
+        });
+        return menu;
     }
 
     Shelf createShelf(FloatingShelf *frame, bool desktop)
@@ -2037,32 +2108,7 @@ private:
             return addButton(actions, label, symbol, 51);
         };
         const auto createMenu = [this, frame](QToolButton *button) {
-            auto *menu = new ShelfMenu(input_, button);
-            menu->penOnGrip = [frame](QPointF screen) { return frame->penHitsGrip(screen); };
-            menu->gripClick = [frame] { frame->toggleCollapsed(); };
-            menu->outsidePen = [this](std::optional<QPointF> screen) {
-                auto &surface = canvas();
-                auto &toolbar = activeShelf();
-                if (!screen) {
-                    toolbar.clearPenTracking(true);
-                    surface.clearPenCursor(true);
-                    return;
-                }
-                toolbar.setNativePenPresence(true);
-                if (toolbar.previewPopupPen(localPenPosition(toolbar, *screen)))
-                    surface.clearPenCursor(true);
-                else
-                    surface.previewPopupPen(localPenPosition(surface, *screen));
-            };
-            menu->restoreCursors = [this] {
-                canvas().clearPenCursor();
-                activeShelf().clearPenTracking();
-            };
-            connect(menu, &QMenu::aboutToShow, this, [this] {
-                canvas().clearPenCursor();
-                activeShelf().clearPenTracking();
-            });
-            return menu;
+            return createOptionsMenu(button, frame, frame);
         };
         const auto instantMenu = [&createMenu](QToolButton *button) {
             auto *menu = createMenu(button);
@@ -2199,13 +2245,7 @@ private:
         shelf.colorPalettes = new QStackedWidget;
         paletteAction->setDefaultWidget(shelf.colorPalettes);
         draw->addAction(paletteAction);
-        const std::array<std::pair<QColor, QString>, 8> inkColors{{
-            {QColor(35, 48, 62), uiText("深灰")}, {QColor(249, 250, 251), uiText("白色")},
-            {QColor(222, 36, 59), uiText("红色")}, {QColor(19, 106, 195), uiText("蓝色")},
-            {QColor(0, 142, 100), uiText("绿色")}, {QColor(242, 167, 38), uiText("黄色")},
-            {QColor(147, 82, 201), uiText("紫色")}, {QColor(233, 104, 48), uiText("橙色")}
-        }};
-        auto *inkPalette = createColorPalette(*draw, {}, QStringLiteral("paletteSwatch"), inkColors,
+        auto *inkPalette = createInkPalette(*draw,
             [this] { return canvas().hasSelection() ? QColor{} : canvas().swatch(); },
             [this, draw](const QColor &color) { setMenuPenColor(*draw, color); });
         shelf.colorPalettes->addWidget(inkPalette);
@@ -2306,8 +2346,34 @@ private:
     }
     QWidget *activeWindow() { return onDesktop_ ? static_cast<QWidget *>(desktopShelf_.frame) : this; }
 
-    static void routePenToShelf(BoardCanvas &surface, FloatingShelf &shelf)
+    void connectCanvasTools(BoardCanvas &surface, FloatingShelf &shelf)
     {
+        auto *button = surface.selectionColorButton();
+        auto *menu = createOptionsMenu(button, button->parentWidget(), &shelf);
+        auto *width = addWidthPanel(*menu, false, &surface);
+        auto *divider = menu->addSeparator();
+        auto *palette = new QWidgetAction(menu);
+        auto *colors = createInkPalette(*menu, {}, [&surface](const QColor &color) { surface.setSelectionColor(color); });
+        palette->setDefaultWidget(colors);
+        menu->addAction(palette);
+        menu->addSeparator();
+        auto *custom = menu->addAction(swatchIcon(customColor_), uiText("使用自定义色"),
+                                       &surface, [this, &surface] { surface.setSelectionColor(customColor_); });
+        addColorPanel(*menu, [menu, &surface, custom, colors](const QColor &picked) {
+            custom->setIcon(swatchIcon(picked));
+            markPaletteColor(*colors, picked);
+            menu->adjustSelection([&surface, picked] { surface.setSelectionColor(picked); });
+        });
+        connect(button, &QPushButton::clicked, menu, [this, button, menu, &surface, width, divider, custom, colors] {
+            if (!surface.hasSelection() || !button->isVisible())
+                return;
+            const auto style = surface.selectionStyle();
+            width->setVisible(style.maximumWidth.has_value());
+            divider->setVisible(width->isVisible());
+            markPaletteColor(*colors, style.color);
+            custom->setIcon(swatchIcon(customColor_));
+            menu->openFor(*button);
+        });
         surface.penToolbar = [&shelf](const PenSample &sample) {
             return shelf.penSample(sample, localPenPosition(shelf, sample.screenPixels));
         };
@@ -2670,7 +2736,7 @@ private:
         return number;
     }
 
-    QWidgetAction *addWidthPanel(ShelfMenu &menu, bool eraser)
+    QWidgetAction *addWidthPanel(ShelfMenu &menu, bool eraser, BoardCanvas *selection = nullptr)
     {
         auto *layout = createOptionPanel();
         auto *panel = layout->parentWidget();
@@ -2707,9 +2773,13 @@ private:
         };
         const auto refreshing = std::make_shared<bool>(false);
         connect(number, &QSpinBox::valueChanged, preview, previewValue);
-        connect(number, &QSpinBox::valueChanged, panel, [this, eraser, refreshing, &menu](int value) {
+        connect(number, &QSpinBox::valueChanged, panel, [this, eraser, refreshing, &menu, selection](int value) {
             if (*refreshing)
                 return;
+            if (selection) {
+                menu.adjustSelection([selection, value] { selection->setSelectionWidth(value); });
+                return;
+            }
             if (!eraser) {
                 const auto index = menu.penPresetIndex();
                 setDrawingWidth(canvas().selectedTool(), value, !index);
@@ -2727,10 +2797,14 @@ private:
         });
         const auto name = eraser ? uiText("擦除范围") : uiText("画笔粗细");
         const auto symbol = eraser ? ShelfSymbol::PointEraser : ShelfSymbol::Width;
-        const auto reset = [this, number, previewValue, eraser, refreshing] {
+        const auto reset = [this, number, previewValue, eraser, refreshing, selection] {
             const QScopedValueRollback guard(*refreshing, true);
-            const int drawing = canvas().selectedTool() == Tool::Highlighter ? highlighterWidth_ : brushWidth_;
-            number->setValue(eraser ? eraserRadius_ : drawing);
+            if (selection) {
+                number->setValue(qRound(selection->selectionStyle().maximumWidth.value_or(1)));
+            } else {
+                const int drawing = canvas().selectedTool() == Tool::Highlighter ? highlighterWidth_ : brushWidth_;
+                number->setValue(eraser ? eraserRadius_ : drawing);
+            }
             previewValue(number->value());
         };
         reset();
@@ -2774,7 +2848,7 @@ private:
         });
     }
 
-    QWidgetAction *addColorPanel(ShelfMenu &menu)
+    QWidgetAction *addColorPanel(ShelfMenu &menu, std::function<void(const QColor &)> applyToSelection = {})
     {
         auto *layout = createOptionPanel();
         auto *plane = new ColorPlane;
@@ -2787,7 +2861,8 @@ private:
         hue->setRange(0, 359);
         hue->setStyleSheet(QStringLiteral("QSlider::groove:horizontal { height: 7px; border-radius: 3px; background: "
             "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ff3434, stop:0.167 #ffff40, stop:0.333 #3ce744, "
-            "stop:0.5 #42e7e7, stop:0.667 #4040ff, stop:0.833 #ff42ff, stop:1 #ff3434); }"));
+            "stop:0.5 #42e7e7, stop:0.667 #4040ff, stop:0.833 #ff42ff, stop:1 #ff3434); }"
+            "QSlider::sub-page:horizontal { background: transparent; }"));
         layout->addWidget(hue);
         auto *preview = new QLabel;
         preview->setFixedWidth(74);
@@ -2814,10 +2889,14 @@ private:
             preview->setStyleSheet(QStringLiteral("background: %1; color: %2; border-radius: 8px;").arg(name, text));
         };
         const auto editingChannels = std::make_shared<bool>(false);
-        const auto applyColor = [this, &menu](const QColor &picked) {
+        const auto applyColor = [this, &menu, applyToSelection](const QColor &picked) {
             if (customColor_ != picked) {
                 customColor_ = picked;
                 QSettings().setValue(QStringLiteral("brush/customColor"), customColor_.name());
+            }
+            if (applyToSelection) {
+                applyToSelection(picked);
+                return;
             }
             if (menu.penPresetIndex()) {
                 setMenuPenColor(menu, picked);
@@ -3167,7 +3246,7 @@ private:
             surface->trackPenPosition = [this](const PenSample &sample) {
                 desktopPenSwitch_.penPosition(sample);
             };
-            routePenToShelf(*surface, *floating_);
+            connectCanvasTools(*surface, *floating_);
         }
         desktop_ = surface.get();
         desktop_->winId();
