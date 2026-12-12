@@ -952,7 +952,7 @@ void BoardCanvas::setSelectionWidth(qreal maximumWidth)
         if (brush.maximumWidth <= 0 || qFuzzyCompare(brush.maximumWidth, maximumWidth))
             continue;
         // Preserve the original pressure response, including constant-width highlighters.
-        brush.minimumWidth = maximumWidth * (brush.minimumWidth / brush.maximumWidth);
+        brush.minimumWidth = std::max(MinimumBoardDimension, maximumWidth * (brush.minimumWidth / brush.maximumWidth));
         brush.maximumWidth = maximumWidth;
         altered = true;
     }
@@ -2254,6 +2254,37 @@ void BoardCanvas::start(Source source, QPointF local, std::optional<qreal> press
     } else if (!eraser && !startNewSelection && hadSelection && scaleHandle(selectedBounds).adjusted(-3, -3, 3, 3).contains(local)) {
         gesture_.action = Action::Scale;
         gesture_.anchor = modelPosition(selectedBounds.topLeft());
+        // Compute one interval for the whole group, once per drag.
+        const auto constrain = [this](qreal size) {
+            if (size > 0) {
+                gesture_.minScale = std::max(gesture_.minScale, MinimumBoardDimension / size);
+                gesture_.maxScale = std::min(gesture_.maxScale, MaximumCoordinate / size);
+            }
+        };
+        for (const auto &o : page().objects) {
+            if (!selection_.contains(o.id))
+                continue;
+            if (o.kind == ObjectKind::Text) {
+                constrain(o.textSize);
+                constrain(o.textBox.width());
+                constrain(o.textBox.height());
+            } else if (o.kind != ObjectKind::Image) {
+                constrain(o.brush.minimumWidth);
+                constrain(o.brush.maximumWidth);
+            }
+            for (const auto &pt : o.points) {
+                const auto limit = [this](qreal position, qreal anchor) {
+                    if (position != anchor) {
+                        const auto edge = position > anchor ? MaximumCoordinate : -MaximumCoordinate;
+                        gesture_.maxScale = std::min(gesture_.maxScale, (edge - anchor) / (position - anchor));
+                    }
+                };
+                limit(pt.position.x(), gesture_.anchor.x());
+                limit(pt.position.y(), gesture_.anchor.y());
+            }
+        }
+        gesture_.minScale = std::min(1.0, std::nextafter(gesture_.minScale, 1.0));
+        gesture_.maxScale = std::max(1.0, std::nextafter(gesture_.maxScale, 1.0));
     } else if (tool == Tool::Cursor) {
         const auto *object = objectAt(point);
         if (!object || !selection_.contains(object->id)) {
@@ -2387,7 +2418,8 @@ void BoardCanvas::move(QPointF local, std::optional<qreal> pressure)
         const auto diagonal = gesture_.start - gesture_.anchor;
         const auto length = QPointF::dotProduct(diagonal, diagonal);
         if (length > 0)
-            gesture_.scale = std::clamp(QPointF::dotProduct(position - gesture_.anchor, diagonal) / length, 0.05, 20.0);
+            gesture_.scale = std::clamp(QPointF::dotProduct(position - gesture_.anchor, diagonal) / length,
+                                        gesture_.minScale, gesture_.maxScale);
         redrawAll = true;
         break;
     }

@@ -17,6 +17,8 @@ class QFont;
 namespace canvasfabric {
 
 enum class ObjectKind { Stroke, Line, Rectangle, Ellipse, Text, Image };
+inline constexpr qreal MinimumBoardDimension = 0.001;
+inline constexpr qreal MaximumCoordinate = 10'000'000;
 inline constexpr qsizetype MaximumBoardTextLength = 4096;
 inline constexpr qsizetype MaximumBoardPageName = 80;
 inline constexpr qint64 MaximumBoardImagePixels = 64 * 1024 * 1024;
@@ -117,7 +119,8 @@ bool eraseAlongPath(QList<BoardObject> &objects, const QList<QPointF> &path, qre
 
 bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error);
 bool boardFitsStorage(const BoardDocument &document, QString &error);
-std::optional<BoardDocument> openBoard(const QString &fileName, QString &error);
+std::optional<BoardDocument> openBoard(const QString &fileName, QString &error, bool *repaired = nullptr);
+bool sameProjectPath(const QString &a, const QString &b);
 QByteArray encodeClipboard(const QList<BoardObject> &objects);
 std::optional<QList<BoardObject>> decodeClipboard(const QByteArray &contents);
 

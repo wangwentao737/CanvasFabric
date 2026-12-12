@@ -88,7 +88,14 @@ if(BUILD_TESTING)
     target_link_libraries(CanvasFabricBoardEditingTest PRIVATE canvasfabric_board Qt6::Test)
     add_test(NAME board_lasso_and_local_eraser COMMAND CanvasFabricBoardEditingTest)
 
-    set_tests_properties(queued_pen_mouse_filter board_lasso_and_local_eraser PROPERTIES
+    add_executable(CanvasFabricStorageTest tests/storage_test.cpp)
+    target_link_libraries(CanvasFabricStorageTest PRIVATE canvasfabric_board Qt6::Test Qt6::Concurrent)
+    if(MSVC)
+        target_compile_options(CanvasFabricStorageTest PRIVATE /utf-8 /W4)
+    endif()
+    add_test(NAME storage_roundtrip COMMAND CanvasFabricStorageTest)
+
+    set_tests_properties(queued_pen_mouse_filter board_lasso_and_local_eraser storage_roundtrip PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
     )

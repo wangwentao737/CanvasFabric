@@ -5,6 +5,8 @@
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QFile>
+#include <QFileInfo>
+#include <QDir>
 #include <QFontMetricsF>
 #include <QFuture>
 #include <QImageReader>
@@ -27,6 +29,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace canvasfabric {
@@ -46,7 +49,7 @@ constexpr qsizetype MaximumEncodedImageCacheBytes = 48 * 1024 * 1024;
 constexpr qint64 MinimumParallelImagePixels = 512 * 1024;
 constexpr int ParallelImageEncoders = 2;
 constexpr int MaximumHistory = 100;
-constexpr qreal MaximumCoordinate = 10'000'000;
+
 
 struct EncodedImage {
     QString base64;
@@ -302,8 +305,16 @@ std::optional<QJsonArray> writeObjects(const QList<BoardObject> &objects, int &v
 }
 
 std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUuid> &seen,
-                                             int version, qint64 &remainingPixels)
+                                             int version, qint64 &remainingPixels, bool *repaired = nullptr)
 {
+    // Old builds let repeated selection scaling produce positive sub-minimum sizes.
+    const auto dimension = [repaired](qreal value) {
+        if (value >= MinimumBoardDimension)
+            return value;
+        if (repaired)
+            *repaired = true;
+        return MinimumBoardDimension;
+    };
     if (!value.isArray())
         return std::nullopt;
     const auto entries = value.toArray();
@@ -320,7 +331,7 @@ std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUui
         const auto curve = node.value(QStringLiteral("pressureExponent"));
         const auto points = node.value(QStringLiteral("points")).toArray();
         if (id.isNull() || seen.contains(id) || !kind || !color.isValid()
-            || width.size() != 2 || !isNumberIn(width.at(0), 0.001, MaximumCoordinate)
+            || width.size() != 2 || !isNumberIn(width.at(0), std::numeric_limits<double>::min(), MaximumCoordinate)
             || !isNumberIn(width.at(1), width.at(0).toDouble(), MaximumCoordinate)
             || !isNumberIn(curve, 0.01, 20) || points.isEmpty())
             return std::nullopt;
@@ -328,7 +339,7 @@ std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUui
         const auto textSize = node.value(QStringLiteral("textSize"));
         if (*kind == ObjectKind::Text) {
             if (points.size() != 1 || text.size() > MaximumBoardTextLength || text.trimmed().isEmpty()
-                || !isNumberIn(textSize, 0.001, MaximumCoordinate))
+                || !isNumberIn(textSize, std::numeric_limits<double>::min(), MaximumCoordinate))
                 return std::nullopt;
         } else if (*kind != ObjectKind::Stroke && points.size() != 2) {
             return std::nullopt;
@@ -352,18 +363,18 @@ std::optional<QList<BoardObject>> readObjects(const QJsonValue &value, QSet<QUui
         object.id = id;
         object.kind = *kind;
         object.color = color;
-        object.brush = {width.at(0).toDouble(), width.at(1).toDouble(), curve.toDouble()};
+        object.brush = {dimension(width.at(0).toDouble()), dimension(width.at(1).toDouble()), curve.toDouble()};
         object.points = std::move(samples);
         if (*kind == ObjectKind::Text) {
             object.text = text;
-            object.textSize = textSize.toDouble();
+            object.textSize = dimension(textSize.toDouble());
             const auto box = node.value(QStringLiteral("textBox"));
             if (!box.isUndefined()) {
                 const auto dimensions = box.toArray();
-                if (dimensions.size() != 2 || !isNumberIn(dimensions.at(0), 0.001, MaximumCoordinate)
-                    || !isNumberIn(dimensions.at(1), 0.001, MaximumCoordinate))
+                if (dimensions.size() != 2 || !isNumberIn(dimensions.at(0), std::numeric_limits<double>::min(), MaximumCoordinate)
+                    || !isNumberIn(dimensions.at(1), std::numeric_limits<double>::min(), MaximumCoordinate))
                     return std::nullopt;
-                object.textBox = QSizeF(dimensions.at(0).toDouble(), dimensions.at(1).toDouble());
+                object.textBox = QSizeF(dimension(dimensions.at(0).toDouble()), dimension(dimensions.at(1).toDouble()));
             }
             object.textBold = node.value(QStringLiteral("bold")).toBool();
             object.textItalic = node.value(QStringLiteral("italic")).toBool();
@@ -998,8 +1009,58 @@ static SerializedBoard serializeBoard(const BoardDocument &document, QString &er
     }).toJson(QJsonDocument::Compact), images.reusedLoaded()};
 }
 
+static bool validDocument(const BoardDocument &document)
+{
+    const auto inRange = [](qreal n, qreal lo, qreal hi) { return n >= lo && n <= hi; };
+    const auto dimension = [&](qreal n) { return inRange(n, MinimumBoardDimension, MaximumCoordinate); };
+    QSet<QUuid> ids;
+    const auto unique = [&](const QUuid &id) {
+        if (id.isNull() || ids.contains(id))
+            return false;
+        ids.insert(id);
+        return true;
+    };
+    if (document.pages.isEmpty())
+        return false;
+    for (const auto &page : document.pages) {
+        if (!unique(page.id) || !page.background.isValid() || page.name.size() > MaximumBoardPageName
+            || !inRange(page.size.width(), 1, MaximumCoordinate) || !inRange(page.size.height(), 1, MaximumCoordinate))
+            return false;
+        for (const auto &o : page.objects) {
+            if (!unique(o.id) || !o.color.isValid() || o.points.isEmpty()
+                || !dimension(o.brush.minimumWidth) || !inRange(o.brush.maximumWidth, o.brush.minimumWidth, MaximumCoordinate)
+                || !inRange(o.brush.pressureExponent, 0.01, 20))
+                return false;
+            for (const auto &pt : o.points) {
+                if (!inRange(pt.position.x(), -MaximumCoordinate, MaximumCoordinate)
+                    || !inRange(pt.position.y(), -MaximumCoordinate, MaximumCoordinate)
+                    || (pt.pressure && !inRange(*pt.pressure, 0, 1)))
+                    return false;
+            }
+            if (o.kind == ObjectKind::Text) {
+                if (o.points.size() != 1 || o.text.trimmed().isEmpty() || o.text.size() > MaximumBoardTextLength
+                    || !dimension(o.textSize) || (o.textBox != QSizeF()
+                        && (!dimension(o.textBox.width()) || !dimension(o.textBox.height()))))
+                    return false;
+            } else if (o.kind != ObjectKind::Stroke && o.points.size() != 2) {
+                return false;
+            }
+            if (o.kind == ObjectKind::Image && (o.image.isNull() || o.imageRect().isEmpty()
+                || o.image.width() > MaximumBoardImageSide || o.image.height() > MaximumBoardImageSide
+                || !inRange(o.imageRotation, -360, 360)))
+                return false;
+        }
+    }
+    return true;
+}
+
 static QByteArray boardFileContents(const BoardDocument &document, QString &error)
 {
+    error.clear();
+    if (!validDocument(document)) {
+        error = uiText("板页或对象的尺寸、坐标或内容无效，请撤销最近的修改后重试。");
+        return {};
+    }
     auto serialized = serializeBoard(document, error, true);
     if (serialized.contents.size() > MaximumFileBytes && serialized.reusedLoadedImages) {
         // Older PNG encoders may have produced larger payloads for the same pixels.
@@ -1033,8 +1094,20 @@ bool saveBoard(const QString &fileName, const BoardDocument &document, QString &
     return true;
 }
 
-std::optional<BoardDocument> openBoard(const QString &fileName, QString &error)
+bool sameProjectPath(const QString &a, const QString &b)
 {
+    const auto resolved = [](const QString &path) {
+        const QFileInfo info(path);
+        const auto canonical = info.canonicalFilePath();
+        return canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath()) : canonical;
+    };
+    return !a.isEmpty() && !b.isEmpty() && resolved(a).compare(resolved(b), Qt::CaseInsensitive) == 0;
+}
+
+std::optional<BoardDocument> openBoard(const QString &fileName, QString &error, bool *repaired)
+{
+    if (repaired)
+        *repaired = false;
     QFile file(fileName);
     if (!file.open(QIODevice::ReadOnly)) {
         error = file.errorString();
@@ -1078,7 +1151,7 @@ std::optional<BoardDocument> openBoard(const QString &fileName, QString &error)
             || !isNumberIn(size.at(0), 1, MaximumCoordinate) || !isNumberIn(size.at(1), 1, MaximumCoordinate))
             return std::nullopt;
         seen.insert(id);
-        auto objects = readObjects(node.value(QStringLiteral("objects")), seen, version.toInt(), remainingPixels);
+        auto objects = readObjects(node.value(QStringLiteral("objects")), seen, version.toInt(), remainingPixels, repaired);
         if (!objects)
             return std::nullopt;
         const auto name = node.value(QStringLiteral("name")).toString().left(MaximumBoardPageName);

@@ -3031,7 +3031,8 @@ private:
         if (path.isEmpty())
             return;
         QString error;
-        auto document = openBoard(path, error);
+        bool repaired = false;
+        auto document = openBoard(path, error, &repaired);
         if (!document) {
             QMessageBox::warning(activeWindow(), uiText("打开失败"), error);
             return;
@@ -3040,14 +3041,22 @@ private:
             QMessageBox::warning(activeWindow(), uiText("打开失败"), uiText("请在屏幕批注中打开单页透明的批注工程。"));
             return;
         }
+        surface.finishTextEdit();
+        const bool pendingChanges = surface.modified();
         if (!discardOrSave(surface, project))
+            return;
+        // The prompt may just have saved to the file we read, including a first Save As.
+        if (pendingChanges && !surface.modified() && sameProjectPath(path, project.path))
             return;
         const bool recovery = std::any_of(projects_.cbegin(), projects_.cend(), [&path](const auto &entry) {
             return entry.second.recovery.isSnapshot(path);
         });
         project.recovery.remove();
-        project.path = recovery ? QString{} : path;
-        surface.setDocument(std::move(*document), !recovery);
+        project.path = recovery || repaired ? QString{} : path;
+        surface.setDocument(std::move(*document), !recovery && !repaired);
+        if (repaired)
+            QMessageBox::information(activeWindow(), uiText("打开工程"),
+                uiText("已修复过小的笔迹或文本尺寸。请另存为新工程，保留原文件。"));
         if (!annotation)
             surface.setFocus();
     }

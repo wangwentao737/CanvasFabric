@@ -294,6 +294,8 @@ QString uiText(const char *source)
         {QStringLiteral("斜体"), QStringLiteral("Italic")},
         {QStringLiteral("下划线"), QStringLiteral("Underline")},
         {QStringLiteral("文本最多支持 %1 个字符。"), QStringLiteral("Text can contain up to %1 characters.")},
+        {QStringLiteral("板页或对象的尺寸、坐标或内容无效，请撤销最近的修改后重试。"), QStringLiteral("Invalid page or object geometry or content. Undo the last change and try again.")},
+        {QStringLiteral("已修复过小的笔迹或文本尺寸。请另存为新工程，保留原文件。"), QStringLiteral("Undersized strokes or text have been repaired. Save a new copy to preserve the original.")},
         {QStringLiteral("工程超过 64 MiB。"), QStringLiteral("The project exceeds 64 MiB.")},
         {QStringLiteral("工程压缩数据已损坏。"), QStringLiteral("The compressed project data is damaged.")},
         {QStringLiteral("无法读取 CanvasFabric 工程。"), QStringLiteral("Could not read the CanvasFabric project.")},

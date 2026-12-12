@@ -194,6 +194,8 @@ private:
         QPointF move;
         QPointF anchor;
         qreal scale = 1;
+        qreal minScale = 0.05;
+        qreal maxScale = 20;
         qreal rotation = 0;
         BoardObject drawing;
         QList<QPainterPath> strokeChunks;
