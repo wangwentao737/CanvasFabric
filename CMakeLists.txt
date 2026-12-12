@@ -46,7 +46,8 @@ add_library(canvasfabric_board STATIC
     src/pen_settings.cpp
     src/pen_settings.h
 )
-target_link_libraries(canvasfabric_board PUBLIC canvasfabric_pen PRIVATE Qt6::Concurrent windowsapp)
+target_link_libraries(canvasfabric_board PUBLIC canvasfabric_pen PRIVATE Qt6::Concurrent bcrypt cabinet windowsapp)
+target_compile_definitions(canvasfabric_board PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
 qt_add_executable(CanvasFabric WIN32
     src/main.cpp src/desktop_pen_switch.cpp src/desktop_pen_switch.h

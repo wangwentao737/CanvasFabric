@@ -3,6 +3,7 @@
 
 
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QFontMetricsF>
 #include <QFuture>
@@ -14,9 +15,15 @@
 #include <QPainter>
 #include <QPainterPathStroker>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QTextLayout>
 #include <QThreadPool>
 #include <QtConcurrentRun>
+#include <QtEndian>
+
+#include <windows.h>
+#include <bcrypt.h>
+#include <compressapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -28,6 +35,13 @@ namespace {
 constexpr int FormatVersion = 1;
 constexpr int ImageFormatVersion = 2;
 constexpr qsizetype MaximumFileBytes = 64 * 1024 * 1024;
+constexpr qsizetype MinimumCompressionBytes = 32 * 1024;
+constexpr QByteArrayView CompressedProjectMagic("CanvasFabric\x1a");
+constexpr char CompressedProjectVersion = 1;
+constexpr qsizetype ProjectSizeOffset = CompressedProjectMagic.size() + 1;
+constexpr qsizetype ProjectDigestOffset = ProjectSizeOffset + sizeof(quint32);
+constexpr qsizetype ProjectDigestSize = 32;
+constexpr qsizetype ProjectHeaderSize = ProjectDigestOffset + ProjectDigestSize;
 constexpr qsizetype MaximumEncodedImageCacheBytes = 48 * 1024 * 1024;
 constexpr qint64 MinimumParallelImagePixels = 512 * 1024;
 constexpr int ParallelImageEncoders = 2;
@@ -41,6 +55,74 @@ struct EncodedImage {
 
 QMutex encodedImagesMutex;
 QCache<qint64, EncodedImage> encodedImages(MaximumEncodedImageCacheBytes);
+
+QByteArray projectDigest(QByteArrayView json)
+{
+    QByteArray digest(ProjectDigestSize, Qt::Uninitialized);
+    // CNG's input argument is read-only despite its mutable pointer type.
+    auto *input = const_cast<unsigned char *>(reinterpret_cast<const unsigned char *>(json.data()));
+    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, input, ULONG(json.size()),
+                   reinterpret_cast<PUCHAR>(digest.data()), ULONG(digest.size())) >= 0)
+        return digest;
+    return QCryptographicHash::hash(json, QCryptographicHash::Sha256);
+}
+
+QByteArray compressProject(QByteArrayView json)
+{
+    if (json.size() < MinimumCompressionBytes)
+        return {};
+    COMPRESSOR_HANDLE compressor = nullptr;
+    if (!CreateCompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &compressor))
+        return {};
+    const auto close = qScopeGuard([compressor] { CloseCompressor(compressor); });
+
+    // Keep the original layout unless compression saves at least five percent.
+    QByteArray packed(json.size() - json.size() / 20, Qt::Uninitialized);
+    auto *header = packed.data();
+    SIZE_T compressedSize = 0;
+    if (!Compress(compressor, json.data(), SIZE_T(json.size()), header + ProjectHeaderSize,
+                  SIZE_T(packed.size() - ProjectHeaderSize), &compressedSize))
+        return {};
+
+    std::copy_n(CompressedProjectMagic.data(), CompressedProjectMagic.size(), header);
+    header[CompressedProjectMagic.size()] = CompressedProjectVersion;
+    qToLittleEndian(quint32(json.size()), header + ProjectSizeOffset);
+    const auto digest = projectDigest(json);
+    std::copy_n(digest.constData(), ProjectDigestSize, header + ProjectDigestOffset);
+    packed.resize(ProjectHeaderSize + qsizetype(compressedSize));
+    return packed;
+}
+
+QByteArray decompressProject(QByteArrayView packed, QString &error)
+{
+    error = uiText("工程压缩数据已损坏。");
+    if (packed.size() <= ProjectHeaderSize)
+        return {};
+    if (packed[CompressedProjectMagic.size()] != CompressedProjectVersion) {
+        error = uiText("此版本无法打开该工程格式。");
+        return {};
+    }
+    const auto size = qFromLittleEndian<quint32>(packed.data() + ProjectSizeOffset);
+    if (size > MaximumFileBytes) {
+        error = uiText("工程超过 64 MiB。");
+        return {};
+    }
+    if (size == 0)
+        return {};
+
+    DECOMPRESSOR_HANDLE decompressor = nullptr;
+    if (!CreateDecompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &decompressor))
+        return {};
+    const auto close = qScopeGuard([decompressor] { CloseDecompressor(decompressor); });
+    const auto compressed = packed.sliced(ProjectHeaderSize);
+    QByteArray json(size, Qt::Uninitialized);
+    SIZE_T uncompressedSize = 0;
+    if (!Decompress(decompressor, compressed.data(), SIZE_T(compressed.size()), json.data(), size, &uncompressedSize)
+        || uncompressedSize != size
+        || projectDigest(json) != packed.sliced(ProjectDigestOffset, ProjectDigestSize))
+        return {};
+    return json;
+}
 
 QString kindName(ObjectKind kind)
 {
@@ -938,9 +1020,11 @@ bool boardFitsStorage(const BoardDocument &document, QString &error)
 
 bool saveBoard(const QString &fileName, const BoardDocument &document, QString &error)
 {
-    const auto contents = boardFileContents(document, error);
+    auto contents = boardFileContents(document, error);
     if (contents.isEmpty())
         return false;
+    if (auto compressed = compressProject(contents); !compressed.isEmpty())
+        contents = std::move(compressed);
     QSaveFile file(fileName);
     if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size() || !file.commit()) {
         error = file.errorString();
@@ -956,10 +1040,15 @@ std::optional<BoardDocument> openBoard(const QString &fileName, QString &error)
         error = file.errorString();
         return std::nullopt;
     }
-    const auto contents = file.read(MaximumFileBytes + 1);
+    auto contents = file.read(MaximumFileBytes + 1);
     if (contents.size() > MaximumFileBytes) {
         error = uiText("工程超过 64 MiB。");
         return std::nullopt;
+    }
+    if (QByteArrayView(contents).startsWith(CompressedProjectMagic)) {
+        contents = decompressProject(contents, error);
+        if (contents.isEmpty())
+            return std::nullopt;
     }
     QJsonParseError parse;
     const auto root = QJsonDocument::fromJson(contents, &parse).object();

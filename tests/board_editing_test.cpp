@@ -765,6 +765,75 @@ public:
         return edited && edited->pages.last().objects.first().image.pixelColor(7, 5) == Qt::magenta;
     }
 
+    static bool compressedProjectPreservesContentAndRejectsDamage()
+    {
+        QTemporaryDir folder;
+        if (!folder.isValid())
+            return false;
+        auto write = [&](const QString &path, const QByteArray &bytes) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        const auto legacyPath = folder.filePath(QStringLiteral("legacy.canvasfabric"));
+        const QByteArray legacy = R"({"format":"CanvasFabric","version":1,"pages":[{"id":"86783ae7-5e94-4cc7-944e-712c80e489b9","size":[1600,900],"background":"#ffffffff","objects":[]}]})";
+        QString error;
+        if (!write(legacyPath, legacy) || !openBoard(legacyPath, error))
+            return false;
+
+        BoardDocument doc;
+        auto &page = doc.pages.first();
+        page.name = QStringLiteral("压缩工程");
+        BoardObject picture;
+        picture.kind = ObjectKind::Image;
+        picture.points = {{{50.5, 27.25}, {}}, {{220, 280}, {}}};
+        picture.image = QImage(320, 200, QImage::Format_ARGB32);
+        picture.image.fill(QColor(51, 124, 180, 144));
+        picture.imageRotation = 31;
+        page.objects.append(picture);
+        for (int stroke = 0; stroke < 48; ++stroke) {
+            BoardObject ink;
+            for (int sample = 0; sample < 96; ++sample)
+                ink.points.append({{stroke + sample / 9.0, 100 + sample / 7.0}, (sample + 1) / 96.0});
+            page.objects.append(std::move(ink));
+        }
+        const auto path = folder.filePath(QStringLiteral("compressed.canvasfabric"));
+        if (!saveBoard(path, doc, error))
+            return false;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return false;
+        const auto packed = file.readAll();
+        file.close();
+        const QByteArray magic("CanvasFabric\x1a");
+        if (!packed.startsWith(magic) || packed.size() >= encodeClipboard(page.objects).size())
+            return false;
+
+        const auto loaded = openBoard(path, error);
+        if (!loaded || loaded->pages.size() != 1)
+            return false;
+        const auto &restored = loaded->pages.first();
+        if (restored.id != page.id || restored.name != page.name || restored.objects.size() != page.objects.size()
+            || restored.objects.first().image != picture.image || restored.objects.first().imageRotation != picture.imageRotation
+            || restored.objects.last().points.size() != page.objects.last().points.size())
+            return false;
+        for (qsizetype i = 0; i < restored.objects.last().points.size(); ++i) {
+            const auto &expected = page.objects.last().points.at(i);
+            const auto &actual = restored.objects.last().points.at(i);
+            if (actual.position != expected.position || actual.pressure != expected.pressure)
+                return false;
+        }
+
+        auto damaged = packed;
+        const auto checksumStart = magic.size() + 1 + 4;
+        damaged[checksumStart] = char(damaged.at(checksumStart) ^ 1);
+        auto oversized = packed;
+        oversized.replace(magic.size() + 1, 4, QByteArray(4, char(0xff)));
+        const auto invalid = folder.filePath(QStringLiteral("invalid.canvasfabric"));
+        return write(invalid, damaged) && !openBoard(invalid, error)
+            && write(invalid, packed.chopped(11)) && !openBoard(invalid, error)
+            && write(invalid, oversized) && !openBoard(invalid, error);
+    }
+
     static bool clipboardContentPastesAsEditableObjects(PenInput &pen)
     {
         BoardCanvas canvas(pen);
@@ -2106,6 +2175,7 @@ int main(int argc, char **argv)
     const bool textBoxPassed = BoardEditingTest::textBoxDragAndFormatting(pen);
     const bool imagePassed = BoardEditingTest::insertedImagesRemainEditableAndExportable(pen);
     const bool projectImagesPassed = BoardEditingTest::projectSaveKeepsLargeImagesInOrder();
+    const bool compressedProjectPassed = BoardEditingTest::compressedProjectPreservesContentAndRejectsDamage();
     const bool clipboardPassed = BoardEditingTest::clipboardContentPastesAsEditableObjects(pen);
     const bool annotationTransferPassed = BoardEditingTest::annotationTransferPreservesEditablePages(pen);
     const bool imageLassoPassed = BoardEditingTest::desktopLassoSelectsRotatedImages(pen);
@@ -2167,6 +2237,8 @@ int main(int argc, char **argv)
         qCritical("Inserted images did not retain their editability, layer order, eraser protection or export.");
     if (!projectImagesPassed)
         qCritical("Saving a project changed a large image's pixels or position in the object list.");
+    if (!compressedProjectPassed)
+        qCritical("Project compression did not preserve content, read a legacy project, or reject invalid data.");
     if (!clipboardPassed)
         qCritical("Pasting external clipboard content did not preserve editable text or transparent images.");
     if (!annotationTransferPassed)
@@ -2189,7 +2261,8 @@ int main(int argc, char **argv)
         && sideTakeoverPassed && longStrokePassed && committedErasePassed && desktopResizePassed && sideLassoPreviewPassed
         && laserFadePassed && laserSideErasePassed && selectionPointerPassed && penCursorColorPassed && handCursorPassed
         && highlighterPassed && mousePanPassed && localLassoPassed && viewRenderPassed
-        && textPassed && textBoxPassed && imagePassed && projectImagesPassed && clipboardPassed && annotationTransferPassed
+        && textPassed && textBoxPassed && imagePassed && projectImagesPassed && compressedProjectPassed
+        && clipboardPassed && annotationTransferPassed
         && imageLassoPassed && boardInputPassed
         && recoveryPassed && annotationBackupPassed && pdfImportPassed && densePdfPassed && pdfBatchPassed ? 0 : 1;
 }

@@ -294,6 +294,7 @@ QString uiText(const char *source)
         {QStringLiteral("下划线"), QStringLiteral("Underline")},
         {QStringLiteral("文本最多支持 %1 个字符。"), QStringLiteral("Text can contain up to %1 characters.")},
         {QStringLiteral("工程超过 64 MiB。"), QStringLiteral("The project exceeds 64 MiB.")},
+        {QStringLiteral("工程压缩数据已损坏。"), QStringLiteral("The compressed project data is damaged.")},
         {QStringLiteral("无法读取 CanvasFabric 工程。"), QStringLiteral("Could not read the CanvasFabric project.")},
         {QStringLiteral("此版本无法打开该工程格式。"), QStringLiteral("This version cannot open that project format.")},
         {QStringLiteral("板页或对象数据不完整。"), QStringLiteral("Page or object data is incomplete.")},
